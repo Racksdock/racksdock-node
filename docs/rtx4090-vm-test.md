@@ -205,7 +205,7 @@ Q7 always passed -> now flags per-GPU host-link outliers (< 60 % of the node med
 Inside a VM: in dev trust mode the host-agent adds the key named by `RACKSDOCK_DEV_SSH_PUBKEY` (set by `setup-host.sh` to the
 key you use for the box) to the **bootstrap** VM (empty user-data). Validator and tenant VMs define their own user list, which makes
 cloud-init ignore extra keys; use the validator's key (`/var/lib/racksdock-vmtest/validator-state/ssh_ed25519`) or the tenant key
-(`/var/lib/racksdock-vmtest/demo_key`) for those. The port always points at the newest VM. There:
+(`/var/lib/racksdock-vmtest/dev_key`) for those. The port always points at the newest VM. There:
 `sudo journalctl -u racksdock-node-agent -b --no-pager`, `cloud-init status --long`, `ls -R /etc/racksdock`, `lsmod | grep vsock`,
 `nvidia-smi`. The VM's boot console is kept at `/var/lib/racksdock/vms/<instance>/console.log` on the host.
 

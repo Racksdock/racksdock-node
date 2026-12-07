@@ -73,7 +73,7 @@ All five processes run on the box; the validator SSHes to `127.0.0.1`. No firewa
 5. Expected: admission in 2–3 min, qualification in 10–12 min, `qualified in Ns: profile a100-dev A100x1-DEV`, a `measured:` block,
    then `instance …: status=active ip=127.0.0.1:22 attestation=verified gpu_ids_match=True`, `attestation: VERIFIED`, and
    `in-rental checks: N · last: attestation_ok=True reachable=True error=None` every 30 s. It prints the real `ssh -i …` login and the
-   console URL (reach it with `ssh -L 8000:127.0.0.1:<port> root@<box>` from your laptop; login demo@example.com / password1).
+   console URL (reach it with `ssh -L 8000:127.0.0.1:<port> root@<box>` from your laptop; login dev@example.com / password1).
 6. If it stalls or quarantines: `tail -f /var/lib/racksdock-a100-test/logs/validator.log`, and `curl -s <API>/v1/evidence?kind=qualification`.
    Usual causes: `Q4` DCGM not running (`nv-hostengine`), `Q12` no iperf3 server, `Q2` device id not in the allowlist, `Q11` no space in `/tmp`,
    sshd not running after a previous aborted run (`systemctl start ssh`).
@@ -144,7 +144,7 @@ NVIDIA's public root certificate, which ships with the attestation SDK.)
    racksdock ssh-keys generate --name laptop
    curl -s -X POST http://<V>:8000/v1/billing/credits/purchase -H "X-API-KEY: <key from ~/.racksdock/config.json>" -H 'Content-Type: application/json' -d '{"cents":100000}'
    racksdock nodes list --available
-   racksdock instances create --name a100-demo --node <node_id> --os ubuntu24.04
+   racksdock instances create --name a100-dev --node <node_id> --os ubuntu24.04
    racksdock instances get <id>            # until status active
    racksdock ssh <id>                      # verifies attestation, pins the host key, logs in as ubuntu@<A>
    racksdock instances delete <id>
