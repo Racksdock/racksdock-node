@@ -22,3 +22,5 @@ pytest
 ```
 
 Entry points: `racksdock-host-agent`, `racksdock-node-agent`, `racksdock-images`. Modes: `RACKSDOCK_HOST_AGENT_MODE=real|sim`, `RACKSDOCK_NODE_AGENT_MODE=real|sim`; in `sim` the "VM" is a node-agent process and GPU evidence comes from the dev CA, so the full lifecycle runs on any machine.
+
+Licence: MIT, see [LICENSE](LICENSE).
