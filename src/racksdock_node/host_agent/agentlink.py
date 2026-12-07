@@ -10,6 +10,10 @@ from racksdock_subnet.core.agentproto import AgentMessage
 
 log = logging.getLogger("racksdock.host-agent.agentlink")
 
+# One message is one JSON line. asyncio's default line limit is 64 KiB, and the GPU evidence of a real 8-GPU node is about
+# 100 KiB (per GPU an SPDM transcript and a certificate chain), so the limit is set well above any message we send.
+LINE_LIMIT = 16 * 1024 * 1024
+
 
 class AgentLink:
     def __init__(self, transport: str, port: int, bind_host: str = "127.0.0.1"):
@@ -29,9 +33,9 @@ class AgentLink:
             s.bind((socket.VMADDR_CID_ANY, self.port))  # type: ignore[attr-defined]
             s.listen(4)
             s.setblocking(False)
-            self.server = await asyncio.start_server(self._handle, sock=s)
+            self.server = await asyncio.start_server(self._handle, sock=s, limit=LINE_LIMIT)
         else:
-            self.server = await asyncio.start_server(self._handle, self.bind_host, self.port)
+            self.server = await asyncio.start_server(self._handle, self.bind_host, self.port, limit=LINE_LIMIT)
             self.port = self.server.sockets[0].getsockname()[1]
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -44,7 +48,11 @@ class AgentLink:
         self.connected.set()
         try:
             while True:
-                line = await reader.readline()
+                try:
+                    line = await reader.readline()
+                except ValueError as e:  # a line over LINE_LIMIT: the stream cannot be resynchronised, so the connection ends
+                    log.error("node-agent message over the %d byte limit, closing the connection (%s)", LINE_LIMIT, e)
+                    break
                 if not line:
                     break
                 try:

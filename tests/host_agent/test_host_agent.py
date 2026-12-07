@@ -107,3 +107,31 @@ def test_host_agent_modes_and_their_tiers():
     assert HostAgentConfig(mode="static").metadata_carries_user_data and not HostAgentConfig(mode="real").metadata_carries_user_data
     with pytest.raises(ValueError, match="not supported"):
         HostAgentConfig(mode="sim")
+
+
+def test_the_agent_link_carries_the_evidence_of_a_full_node():
+    """A real 8x B300 node's evidence is about 100 KiB in one line, more than asyncio's default line limit of 64 KiB."""
+    import asyncio
+
+    from racksdock_subnet.core.agentproto import AgentMessage
+
+    from racksdock_node.host_agent.agentlink import AgentLink
+    from racksdock_node.node_agent.transport import connect
+
+    async def exchange(size: int) -> tuple[int, int]:
+        got: asyncio.Queue = asyncio.Queue()
+        link = AgentLink("tcp", 0)
+        link.on_message = got.put
+        await link.start()
+        conn = await connect("tcp", port=link.port)
+        try:
+            await conn.send(AgentMessage(type="boot_evidence", payload={"bundle": "x" * size}))
+            up = await asyncio.wait_for(got.get(), 5)
+            await link.send(AgentMessage(type="metadata", payload={"user_data": "y" * size}))
+            down = await asyncio.wait_for(conn.recv(), 5)
+            return len(up.payload["bundle"]), len(down.payload["user_data"])
+        finally:
+            await conn.close()
+            await link.stop()
+
+    assert asyncio.run(exchange(300_000)) == (300_000, 300_000)
