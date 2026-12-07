@@ -202,6 +202,8 @@ step "8. racksdock software -> /opt/racksdock/venv"
 PKGS=(-e "$REPOS/racksdock-subnet[validator,chain]" -e "$REPOS/racksdock-node[nvml]")  # chain: racksdock-miner bootstrap can run here when the hotkey lives on this server
 [ -d "$REPOS/racksdock-platform" ] && PKGS+=(-e "$REPOS/racksdock-platform")
 /opt/racksdock/venv/bin/pip install -q "${PKGS[@]}"
+# the commands a miner types on this server, callable by name (they live in the venv, which is not on PATH)
+for c in racksdock-miner racksdock-host-agent; do ln -sf "/opt/racksdock/venv/bin/$c" "/usr/local/bin/$c"; done
 mkdir -p /var/lib/racksdock/images /var/lib/racksdock/vms /var/lib/racksdock-host-agent
 
 step "9. host-agent configuration"
@@ -241,8 +243,17 @@ else
   systemctl enable racksdock-host-agent >/dev/null 2>&1 || true
   echo "Host ready: reboot now (IOMMU/hugepages); racksdock-host-agent starts at boot and syncs the image catalog from $PLATFORM_URL."
 fi
-echo "Next, on the machine holding the miner wallet:"
-echo "  host key:   (on this host) set -a; . /etc/racksdock/host-agent.env; set +a; /opt/racksdock/venv/bin/racksdock-host-agent --show-key"
-echo "  bootstrap:  RACKSDOCK_PLATFORM_URL=$PLATFORM_URL RACKSDOCK_HOTKEY=$MINER_HOTKEY RACKSDOCK_CHAIN=subtensor RACKSDOCK_CHAIN_NETWORK=<net> RACKSDOCK_NETUID=<netuid> \\"
-echo "              RACKSDOCK_WALLET_NAME=<coldkey> RACKSDOCK_WALLET_HOTKEY=<hotkey> racksdock-miner bootstrap --host-pubkey <host key>"
-echo "  (single-box lab test instead: /opt/racksdock/venv/bin/python $REPOS/racksdock-platform/dev/vmtest/run_vm_test.py)"
+# the host's service key: what `racksdock-miner bootstrap --host-pubkey` needs (created on first use, kept in the host-agent state)
+HOST_KEY="$( (set -a; . /etc/racksdock/host-agent.env; set +a; /opt/racksdock/venv/bin/racksdock-host-agent --show-key) 2>/dev/null || true)"
+echo
+echo "Host key: ${HOST_KEY:-(not readable yet: set -a; . /etc/racksdock/host-agent.env; set +a; racksdock-host-agent --show-key)}"
+echo
+echo "Next: register this server. Run this where the miner wallet is (on this server racksdock-miner is already installed;"
+echo "on another machine: pip install \"racksdock-subnet[chain] @ git+https://github.com/Racksdock/racksdock-subnet\"):"
+echo "  RACKSDOCK_PLATFORM_URL=${PLATFORM_URL:-http://127.0.0.1:8000} RACKSDOCK_HOTKEY=$MINER_HOTKEY \\"
+echo "    RACKSDOCK_CHAIN=subtensor RACKSDOCK_CHAIN_NETWORK=<network> RACKSDOCK_NETUID=<netuid> \\"
+echo "    RACKSDOCK_WALLET_NAME=<coldkey name> RACKSDOCK_WALLET_HOTKEY=<hotkey name> \\"
+echo "    racksdock-miner bootstrap --host-pubkey ${HOST_KEY:-<host key>}"
+if [ -d "$REPOS/racksdock-platform" ]; then
+  echo "  (single-box lab test instead: /opt/racksdock/venv/bin/python $REPOS/racksdock-platform/dev/vmtest/run_vm_test.py)"
+fi
