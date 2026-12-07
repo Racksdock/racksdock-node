@@ -3,7 +3,7 @@ the tenant's cloud-config the platform renders (users with SSH keys, write_files
 (verify image) DCGM, runs the tenant's launch configuration, then supervises the node-agent.
 
 The files come from the host-agent: /etc/racksdock/user-data (the exact bytes the platform rendered; the node-agent hashes them
-into its attestation nonce), /etc/racksdock/image-version, optional dev-trust material and an optional operator key."""
+into its attestation nonce), /etc/racksdock/image-version, an optional environment file and an optional operator key."""
 from __future__ import annotations
 
 import os
@@ -138,7 +138,7 @@ def main() -> int:
         sh("nv-hostengine >/var/log/nv-hostengine.log 2>&1")
     if Path("/usr/local/bin/racksdock-launch").exists():
         subprocess.Popen(["bash", "-lc", "sleep 5; /usr/local/bin/racksdock-launch >/var/log/racksdock-launch.log 2>&1"])
-    # the node-agent's environment: what the VM unit sets, plus /etc/racksdock/node-agent.env from the host (dev trust material)
+    # the node-agent's environment: what the VM unit sets, plus /etc/racksdock/node-agent.env when the host provides one
     env = {**os.environ, "RACKSDOCK_NODE_AGENT_MODE": "real", "RACKSDOCK_TRUST_MODE": os.environ.get("RACKSDOCK_TRUST_MODE", "prod")}
     env.update(load_env_file(ETC / "node-agent.env"))
     log(f"sshd up; supervising the node-agent (trust {env.get('RACKSDOCK_TRUST_MODE')}, transport {env.get('RACKSDOCK_AGENT_TRANSPORT')})")

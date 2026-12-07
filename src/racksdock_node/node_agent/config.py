@@ -10,7 +10,7 @@ from racksdock_subnet.verifier.config import TrustConfig
 
 @dataclass
 class NodeAgentConfig:
-    mode: str = "real"  # real | sim
+    mode: str = "real"
     transport: str = "vsock"  # vsock | tcp
     host_cid: int = HOST_CID
     port: int = VSOCK_PORT
@@ -23,9 +23,11 @@ class NodeAgentConfig:
     data_host_managed: bool = False  # container tier: the host mounts an encrypted volume at data_mount; nothing to format or erase here
     metrics_port: int = 9100
     image_version: str = "unknown"
-    sim_node_dir: Path | None = None
-    sim_faults_file: Path | None = None
     trust: TrustConfig = field(default_factory=TrustConfig.from_env)
+
+    def __post_init__(self) -> None:
+        if self.mode != "real":
+            raise ValueError(f"node-agent mode {self.mode!r} is not supported: the only mode is 'real' (RACKSDOCK_NODE_AGENT_MODE)")
 
     @classmethod
     def from_env(cls) -> NodeAgentConfig:
@@ -44,14 +46,8 @@ class NodeAgentConfig:
             data_host_managed=e("RACKSDOCK_DATA_HOST_MANAGED", "0") == "1",
             metrics_port=int(e("RACKSDOCK_METRICS_PORT", "9100")),
             image_version=e("RACKSDOCK_IMAGE_VERSION", _read_image_version()),
-            sim_node_dir=Path(e("RACKSDOCK_SIM_NODE_DIR")) if e("RACKSDOCK_SIM_NODE_DIR") else None,
-            sim_faults_file=Path(e("RACKSDOCK_SIM_FAULTS")) if e("RACKSDOCK_SIM_FAULTS") else None,
             trust=TrustConfig.from_env(),
         )
-
-    @property
-    def sim(self) -> bool:
-        return self.mode == "sim"
 
 
 def _read_image_version() -> str:

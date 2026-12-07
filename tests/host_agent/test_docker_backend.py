@@ -72,8 +72,8 @@ def test_container_init_loads_the_node_agent_env_file(tmp_path):
     from racksdock_node.node_agent.containerinit import load_env_file
 
     f = tmp_path / "node-agent.env"
-    f.write_text("# dev trust material from the host\nRACKSDOCK_TRUST_MODE=dev\nRACKSDOCK_DEV_CA_DIR=/etc/racksdock/devca\n\nRACKSDOCK_SIM_NODE_DIR=\"/etc/racksdock/node\"\n")
-    assert load_env_file(f) == {"RACKSDOCK_TRUST_MODE": "dev", "RACKSDOCK_DEV_CA_DIR": "/etc/racksdock/devca", "RACKSDOCK_SIM_NODE_DIR": "/etc/racksdock/node"}
+    f.write_text("# environment from the host\nRACKSDOCK_TRUST_MODE=prod\nRACKSDOCK_NVATTEST_BIN=/usr/local/bin/nvattest\n\nRACKSDOCK_DATA_MOUNT=\"/data\"\n")
+    assert load_env_file(f) == {"RACKSDOCK_TRUST_MODE": "prod", "RACKSDOCK_NVATTEST_BIN": "/usr/local/bin/nvattest", "RACKSDOCK_DATA_MOUNT": "/data"}
     assert load_env_file(tmp_path / "missing") == {}
 
 
@@ -142,7 +142,7 @@ class _FakeBackend:
 def _agent_cfg(tmp_path, mode="real", **kw):
     from racksdock_subnet.verifier.config import TrustConfig
 
-    return HostAgentConfig(mode=mode, state_dir=tmp_path / "state", key_path=tmp_path / "state" / "host.seed", trust=TrustConfig(mode="prod", dev_ca_dir=None), **kw)
+    return HostAgentConfig(mode=mode, state_dir=tmp_path / "state", key_path=tmp_path / "state" / "host.seed", trust=TrustConfig(), **kw)
 
 
 @pytest.mark.asyncio
@@ -311,25 +311,6 @@ async def test_adoption_keeps_an_unverifiable_rental_and_refreshes_forwarding(tm
 
     c = HostAgent(cfg, backend=Fine())
     assert (await c._adopt_current()).instance_id == "inst_k" and c.current is not None and Fine.refreshed == ["inst_k"]
-
-
-def test_operator_dev_key_only_rides_on_bootstrap_launches(tmp_path, monkeypatch):
-    """RACKSDOCK_DEV_SSH_PUBKEY never reaches a tenant's or validator's rental: the dev guest files carry no key, and the launch
-    spec gets operator_keys only for a bootstrap instance."""
-    from racksdock_subnet.verifier.config import TrustConfig
-    from racksdock_subnet.verifier.devca import DevCA
-
-    from racksdock_node.host_agent.agent import HostAgent
-
-    ca = tmp_path / "devca"
-    DevCA.create(ca)
-    node = tmp_path / "node"
-    DevCA(ca).issue_node(node, count=1)
-    cfg = HostAgentConfig(mode="real", state_dir=tmp_path / "state", key_path=tmp_path / "state" / "host.seed", sim_node_dir=node,
-                          trust=TrustConfig(mode="dev", dev_ca_dir=ca), dev_ssh_pubkey="ssh-ed25519 AAAA operator")
-    a = HostAgent(cfg, backend=_FakeBackend())
-    assert "__ssh_authorized_keys__" not in a._dev_guest_files()
-    assert (cfg.dev_ssh_pubkey.strip() + "\n") if "bootstrap-x".startswith("bootstrap-") else None == "ssh-ed25519 AAAA operator\n"
 
 
 def test_container_cpuset_matches_the_rented_cpu_count():

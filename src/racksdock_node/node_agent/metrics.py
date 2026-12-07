@@ -25,7 +25,7 @@ def _collect() -> dict:
         finally:
             pynvml.nvmlShutdown()
     except Exception:
-        data["note"] = "pynvml unavailable; simulated"
+        data["note"] = "pynvml unavailable; placeholder values"
         data["gpus"] = [{"index": i, "util_gpu": 0, "mem_used_mib": 0} for i in range(8)]
     try:
         la = open("/proc/loadavg").read().split()[:3]

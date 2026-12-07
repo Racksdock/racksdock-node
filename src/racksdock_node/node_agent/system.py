@@ -1,4 +1,4 @@
-"""Interactions with the guest OS: cloud-init, launch status, LUKS data disk. All no-ops in simulation."""
+"""Interactions with the guest OS: cloud-init, launch status, LUKS data disk."""
 from __future__ import annotations
 
 import asyncio
@@ -12,9 +12,6 @@ LAUNCH_STATUS_FILE = Path("/run/racksdock/launch.status")
 
 
 async def wait_cloud_init(cfg, timeout: float = 540) -> bool:
-    if cfg.sim:
-        await asyncio.sleep(0.2)
-        return True
     if shutil.which("cloud-init") is None:
         return True
     proc = await asyncio.create_subprocess_exec("cloud-init", "status", "--wait", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -29,11 +26,11 @@ async def wait_cloud_init(cfg, timeout: float = 540) -> bool:
 def read_user_data(cfg, fallback: str | None) -> bytes:
     """Hash input must be the user-data this node booted with.
 
-    Real VMs read cloud-init's own copy (the host sends none). Simulated and static nodes receive the copy from the
-    host-agent, which is authoritative there: a static host may carry an unrelated cloud-init user-data from its provider.
+    Real VMs read cloud-init's own copy (the host sends none). Static nodes receive the copy from the host-agent, which
+    is authoritative there: a static host may carry an unrelated cloud-init user-data from its provider.
     """
-    if cfg.sim or fallback is not None:
-        return (fallback or "").encode()
+    if fallback is not None:
+        return fallback.encode()
     try:
         return Path(cfg.cloudinit_user_data).read_bytes()
     except OSError:
@@ -63,8 +60,6 @@ def resolve_data_device(cfg) -> str | None:
 
 
 def launch_status(cfg) -> str | None:
-    if cfg.sim:
-        return "started"
     try:
         return LAUNCH_STATUS_FILE.read_text().strip()
     except OSError:
@@ -86,10 +81,6 @@ class DataDisk:
             return True
         if self.cfg.data_host_managed:
             return Path(self.cfg.data_mount).is_mount()  # provided (and erased) by the host-agent; opened stays False
-        if self.cfg.sim:
-            self.key = bytearray(secrets.token_bytes(64))
-            self.opened = True
-            return True
         dev = resolve_data_device(self.cfg)
         if dev is None or shutil.which("cryptsetup") is None:
             return False
@@ -135,7 +126,7 @@ class DataDisk:
             for i in range(len(self.key)):
                 self.key[i] = 0
             self.key = None
-        if self.cfg.sim or not self.opened or shutil.which("cryptsetup") is None:
+        if not self.opened or shutil.which("cryptsetup") is None:
             return  # never unmount or erase devices this agent did not set up
         subprocess.run(["umount", "-l", str(self.cfg.data_mount)], check=False, capture_output=True)
         subprocess.run(["cryptsetup", "close", self.mapper], check=False, capture_output=True)

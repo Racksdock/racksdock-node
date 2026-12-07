@@ -21,6 +21,6 @@ pip install -e ../racksdock-subnet -e ".[test]"
 pytest
 ```
 
-Entry points: `racksdock-host-agent`, `racksdock-node-agent`, `racksdock-images`. Modes: `RACKSDOCK_HOST_AGENT_MODE=real|sim`, `RACKSDOCK_NODE_AGENT_MODE=real|sim`; in `sim` the "VM" is a node-agent process and GPU evidence comes from the dev CA, so the full lifecycle runs on any machine.
+Entry points: `racksdock-host-agent`, `racksdock-node-agent`, `racksdock-images`. Host-agent modes: `RACKSDOCK_HOST_AGENT_MODE=real|docker|dual|static` (KVM VM, Docker container, both, or the machine itself for lab workflow tests).
 
 Licence: MIT, see [LICENSE](LICENSE).

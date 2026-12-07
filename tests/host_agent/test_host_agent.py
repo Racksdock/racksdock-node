@@ -1,31 +1,10 @@
-import asyncio
-import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-import websockets
 from racksdock_subnet.core.agentproto import Metadata
-from racksdock_subnet.core.envelope import SignedEnvelope
-from racksdock_subnet.core.identity import node_id_from_gpu_ids
-from racksdock_subnet.core.keys import SigningKey
-from racksdock_subnet.core.nonce import new_nonce_hex
-from racksdock_subnet.core.schemas import (
-    BootEvidence,
-    Challenge,
-    ChallengeResponse,
-    HostCommand,
-    HostEvent,
-    LaunchCommand,
-    RegistrationRecord,
-    VmMode,
-    VmResources,
-)
-from racksdock_subnet.verifier.config import TrustConfig
-from racksdock_subnet.verifier.devca import DevCA
-from racksdock_subnet.verifier.verifiers import SimVerifier
+from racksdock_subnet.core.schemas import VmResources
 
-from racksdock_node.host_agent.agent import HostAgent
 from racksdock_node.host_agent.cloudinit import build_seed_iso, read_seed_iso
 from racksdock_node.host_agent.config import HostAgentConfig
 from racksdock_node.host_agent.hypervisor.libvirt_xml import build_domain_xml, numa_plan, parse_pci
@@ -97,42 +76,19 @@ COMMIT
     assert tagged[1][1][-1] == "192.168.122.5:22"
 
 
-def test_vendor_data_carries_dev_material_root_only():
+def test_vendor_data_extra_files_are_root_only():
     from racksdock_node.host_agent.cloudinit import vendor_data
 
     meta = Metadata(instance_id="inst_2", tenant_nonce="cd" * 32, mode="verify", image_version="verify_v1")
-    vd = vendor_data(meta, {"/etc/racksdock/devca/root.pem": "PEM\n", "/etc/racksdock/node-agent.env": "RACKSDOCK_TRUST_MODE=dev\n"})
+    vd = vendor_data(meta, {"/etc/racksdock/extra.pem": "PEM\n", "/etc/racksdock/node-agent.env": "RACKSDOCK_TRUST_MODE=prod\n"})
     import yaml
 
     files = {f["path"]: f for f in yaml.safe_load(vd)["write_files"]}
-    assert files["/etc/racksdock/devca/root.pem"]["permissions"] == "0600" and files["/etc/racksdock/node-agent.env"]["owner"] == "root:root"
+    assert files["/etc/racksdock/extra.pem"]["permissions"] == "0600" and files["/etc/racksdock/node-agent.env"]["owner"] == "root:root"
     assert "/etc/racksdock/metadata.json" in files and vendor_data(meta) == vendor_data(meta, {})
 
 
-def test_host_agent_dev_guest_files_and_image_path(tmp_path):
-    """Dev trust mode hands the dev CA certificates (never its private keys) and the node's simulated identity to the VM; images are
-    addressed by their catalog version through the host's manifest."""
-    ca_dir = tmp_path / "devca"
-    DevCA.create(ca_dir)
-    node_dir = tmp_path / "node"
-    DevCA(ca_dir).issue_node(node_dir, count=2)
-    trust = TrustConfig(mode="dev", dev_ca_dir=ca_dir)
-    cfg = HostAgentConfig(mode="real", state_dir=tmp_path / "state", key_path=tmp_path / "state" / "host.seed", sim_node_dir=node_dir, trust=trust)
-
-    class NoBackend:
-        name = "none"
-
-        def host_inventory(self):
-            return {}
-
-    agent = HostAgent(cfg, backend=NoBackend())
-    files = agent._dev_guest_files()
-    assert "/etc/racksdock/devca/root.pem" in files and "/etc/racksdock/devca/rim.json" in files
-    assert not any(k.startswith("/etc/racksdock/devca/") and k.endswith(".key") for k in files)
-    assert "/etc/racksdock/node/devices/0.key" in files and "/etc/racksdock/node/inventory.json" in files
-    assert "RACKSDOCK_TRUST_MODE=dev" in files["/etc/racksdock/node-agent.env"]
-    cfg_prod = HostAgentConfig(mode="real", state_dir=tmp_path / "state2", key_path=tmp_path / "state2" / "host.seed", trust=TrustConfig(mode="prod", dev_ca_dir=None))
-    assert HostAgent(cfg_prod, backend=NoBackend())._dev_guest_files() == {}
+def test_images_are_addressed_by_catalog_version_through_the_manifest():
     src = (Path(__file__).parents[2] / "src/racksdock_node/host_agent/agent.py").read_text()
     assert "vm_image_path(self.cfg.image_dir, lc.image_version, lc.image)" in src  # the file name comes from the manifest (patch releases)
 
@@ -146,125 +102,8 @@ def test_seed_iso_roundtrip(tmp_path):
     assert "/etc/racksdock/metadata.json" in files["vendor-data"] and "ubuntu24.04_v1" in files["vendor-data"]
 
 
-class FakePlatform:
-    def __init__(self):
-        self.events: asyncio.Queue = asyncio.Queue()
-        self.ws = None
-        self.server = None
-        self.url = None
-
-    async def start(self):
-        async def handler(ws):
-            self.ws = ws
-            async for raw in ws:
-                env = SignedEnvelope.model_validate_json(raw)
-                assert env.verify() and env.kind == "host_event"
-                await self.events.put((env.signer, HostEvent.model_validate(env.payload)))
-
-        self.server = await websockets.serve(handler, "127.0.0.1", 0, max_size=16 * 1024 * 1024)
-        port = self.server.sockets[0].getsockname()[1]
-        self.url = f"ws://127.0.0.1:{port}/v1/hosts/ws"
-
-    async def send(self, cmd: HostCommand):
-        await self.ws.send(cmd.model_dump_json())
-
-    async def expect(self, kind: str, timeout=40, **match) -> HostEvent:
-        while True:
-            _, ev = await asyncio.wait_for(self.events.get(), timeout)
-            if ev.kind == "log":
-                continue
-            if ev.kind == kind and all(ev.payload.get(k) == v for k, v in match.items()):
-                return ev
-            if ev.kind == "error":
-                raise AssertionError(f"error event: {ev.payload}")
-
-
-@pytest.fixture
-def env(tmp_path):
-    ca = DevCA.create(tmp_path / "ca")
-    node_dir = ca.issue_node(tmp_path / "node")
-    cfg = HostAgentConfig(mode="sim", state_dir=tmp_path / "state", key_path=tmp_path / "state" / "host.seed", miner_hotkey="5Fminer",
-                          host_image_version="host_vtest", region="sim-1", image_dir=tmp_path / "images", vm_dir=tmp_path / "vms",
-                          agent_transport="tcp", agent_port=0, heartbeat_interval_s=1.0, sim_node_dir=node_dir,
-                          resources=VmResources(gpu_pci=[f"0000:{17 + i:02x}:00.0" for i in range(8)], nvme_pci=["0000:a0:00.0"], vcpus=8, memory_gb=16),
-                          trust=TrustConfig(mode="dev", dev_ca_dir=ca.dir))
-    return ca, cfg
-
-
-@pytest.mark.asyncio
-async def test_bootstrap_launch_challenge_teardown(env):
-    ca, cfg = env
-    platform = FakePlatform()
-    await platform.start()
-    cfg.platform_ws = platform.url
-    agent = HostAgent(cfg)
-    task = asyncio.create_task(agent.run())
-    _, hello = await asyncio.wait_for(platform.events.get(), 20)
-    assert hello.kind == "hello" and hello.payload["host_pubkey"] == agent.key.public.hex
-    assert hello.payload["inventory"]["physical_cores"] == 128
-
-    # identity bootstrap -> registration draft
-    await platform.send(HostCommand(kind="bootstrap_identity", command_id="c1", payload={"image": "verify", "image_version": "v0"}))
-    ident = await platform.expect("identity", timeout=60)
-    rec = RegistrationRecord.model_validate(ident.payload["registration"])
-    assert rec.miner_hotkey == "5Fminer" and rec.miner_service_key == agent.key.public.hex and len(rec.gpu_ids) == 8
-    assert rec.node_id == node_id_from_gpu_ids(rec.gpu_ids)
-    assert (cfg.state_dir / "registration.json").exists()
-    # bootstrap VM is torn down afterwards
-    for _ in range(50):
-        if agent.current is None:
-            break
-        await asyncio.sleep(0.2)
-    assert agent.current is None
-
-    # tenant launch
-    tn = new_nonce_hex()
-    lc = LaunchCommand(instance_id="inst_42", node_id=rec.node_id, mode=VmMode.tenant, image="ubuntu24.04", image_version="v1",
-                       user_data="#cloud-config\nusers: []\n", tenant_nonce=tn)
-    await platform.send(HostCommand(kind="launch", command_id="c2", instance_id="inst_42", payload=lc.model_dump(mode="json")))
-    await platform.expect("status", status="pending_provider")
-    ev = await platform.expect("evidence")
-    env_ = SignedEnvelope.model_validate(ev.payload)
-    be = BootEvidence.model_validate(env_.payload)
-    assert be.tenant_nonce == tn and be.instance_id == "inst_42"
-    res = SimVerifier(ca).verify(be.bundle, be.boot_nonce)
-    assert res.ok and node_id_from_gpu_ids(res.gpu_ids) == rec.node_id
-    st = await platform.expect("status", status="active")
-    assert st.payload["ip"] == "127.0.0.1" and st.payload["ssh_port"] > 0
-    # fake ssh banner reachable
-    r, w = await asyncio.open_connection("127.0.0.1", st.payload["ssh_port"])
-    banner = await asyncio.wait_for(r.readline(), 5)
-    assert banner.startswith(b"SSH-2.0")
-    w.close()
-
-    # challenge relay
-    vkey = SigningKey.generate()
-    nonce = new_nonce_hex()
-    ch = Challenge(instance_id="inst_42", nonce=nonce, fields=["attestation", "health"], validator_key=vkey.public.hex)
-    await platform.send(HostCommand(kind="challenge", command_id="c3", instance_id="inst_42", payload=SignedEnvelope.create("challenge", ch.model_dump(), vkey).model_dump()))
-    cr = await platform.expect("challenge_response")
-    assert cr.command_id == "c3"
-    renv = SignedEnvelope.model_validate(cr.payload)
-    assert renv.verify(expected_signer=be.node_agent_pubkey)
-    resp = ChallengeResponse.model_validate(renv.payload)
-    assert SimVerifier(ca).verify(resp.bundle, nonce).ok and resp.health is not None
-
-    # heartbeat carries the instance
-    hb = await platform.expect("heartbeat", timeout=10)
-    assert hb.payload["instance_id"] == "inst_42" and hb.payload["vm_state"] == "running"
-
-    # teardown
-    await platform.send(HostCommand(kind="teardown", command_id="c4", instance_id="inst_42"))
-    d = await platform.expect("status", status="deleted")
-    assert d.instance_id == "inst_42"
-    assert "0000:a0:00.0" in agent.backend.sanitized and agent.backend.reset_count >= 2  # bootstrap VM + tenant VM
-    log_lines = (cfg.state_dir / "actions.log").read_text().strip().splitlines()
-    kinds = [json.loads(line)["payload"]["action"] for line in log_lines]
-    assert "vm_started" in kinds and "vm_destroyed" in kinds and "identity_bootstrapped" in kinds
-    agent.stop()
-    task.cancel()
-    try:
-        await task
-    except (asyncio.CancelledError, Exception):
-        pass
-    platform.server.close()
+def test_host_agent_modes_and_their_tiers():
+    assert [HostAgentConfig(mode=m).deployment for m in ("real", "docker", "dual", "static")] == ["vm", "container", "dual", "static"]
+    assert HostAgentConfig(mode="static").metadata_carries_user_data and not HostAgentConfig(mode="real").metadata_carries_user_data
+    with pytest.raises(ValueError, match="not supported"):
+        HostAgentConfig(mode="sim")

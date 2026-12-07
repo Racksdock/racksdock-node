@@ -55,14 +55,3 @@ def real_inventory() -> dict:
     except OSError:
         pass
     return inv.model_dump()
-
-
-def sim_inventory(sim_node_dir: Path) -> dict:
-    inv = HostInventory(
-        board_serial="SIM-BOARD-0001", bmc_serial="SIM-BMC-0001",
-        gpu_pci=[f"0000:{17 + i * 8:02x}:00.0" for i in range(8)],
-        nvswitch_pci=[f"0000:{5 + i:02x}:00.0" for i in range(4)],
-        nvme=[{"DevicePath": f"/dev/nvme{i}n1", "PhysicalSize": 3840755982336} for i in range(8)],
-        cpu_model="Simulated Xeon 6", physical_cores=128, memory_gb=2048, nics=[{"name": "ens1f0"}, {"name": "ens1f1"}],
-    )
-    return inv.model_dump()

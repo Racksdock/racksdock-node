@@ -1,7 +1,6 @@
 """Health allowlist (docs/03 §7). This module is the complete list of what leaves the VM towards validators."""
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import time
@@ -66,25 +65,6 @@ def _nvml_counters() -> list[GpuCounters]:
         pynvml.nvmlShutdown()
 
 
-def _sim_counters(cfg) -> list[GpuCounters]:
-    from racksdock_subnet.verifier.inventory import load_sim_inventory
-
-    faults = {}
-    if cfg.sim_faults_file and Path(cfg.sim_faults_file).exists():
-        faults = json.loads(Path(cfg.sim_faults_file).read_text())
-    out = []
-    for g in load_sim_inventory(cfg.sim_node_dir):
-        f = faults.get(str(g.index), {})
-        out.append(GpuCounters(
-            index=g.index,
-            power_limit_w=float(f.get("power_limit_w", g.power_limit_w)),
-            clocks_throttle_reasons=int(f.get("clocks_throttle_reasons", 0)),
-            ecc_uncorrectable_total=int(f.get("ecc_uncorrectable_total", 0)),
-            nvlink_error_total=int(f.get("nvlink_error_total", 0)),
-        ))
-    return out
-
-
 def microbench() -> MicroBench:
     """2-second memory copy + 1-second CPU loop. Coarse, but enough to notice a starved VM."""
     size = 64 * 1024 * 1024
@@ -109,17 +89,11 @@ def microbench() -> MicroBench:
 
 def build_health(cfg, gpu_ids: list[str], measurements_hash: str | None, mode: VmMode, launch_status: str | None,
                  node_agent_version: str, include_microbench: bool) -> HealthReport:
-    if cfg.sim:
-        gpus = _sim_counters(cfg)
-        xids = {}
-        if cfg.sim_faults_file and Path(cfg.sim_faults_file).exists():
-            xids = json.loads(Path(cfg.sim_faults_file).read_text()).get("xid_counts_by_class", {})
-    else:
-        try:
-            gpus = _nvml_counters()
-        except Exception:
-            gpus = []
-        xids = _xid_counts_from_kernel_log()
+    try:
+        gpus = _nvml_counters()
+    except Exception:
+        gpus = []
+    xids = _xid_counts_from_kernel_log()
     return HealthReport(
         gpu_ids_hash=gpu_set_hash(gpu_ids),
         firmware_measurements_hash=measurements_hash,

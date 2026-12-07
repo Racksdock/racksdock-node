@@ -29,9 +29,12 @@ class NetworkConfig:
     sriov_vf_pci: str | None = None
 
 
+MODES = ("real", "docker", "dual", "static")
+
+
 @dataclass
 class HostAgentConfig:
-    mode: str = "real"  # real (KVM VM) | docker (container tier) | dual (both, customer picks) | sim | static
+    mode: str = "real"  # real (KVM VM) | docker (container tier) | dual (both, customer picks) | static
     platform_ws: str = "ws://127.0.0.1:8000/v1/hosts/ws"
     state_dir: Path = Path("/var/lib/racksdock-host-agent")
     key_path: Path = Path("/var/lib/racksdock-host-agent/host.seed")
@@ -59,21 +62,17 @@ class HostAgentConfig:
     catalog_sync_s: float = 600.0
     boot_timeout_s: float = 900.0
     teardown_ack_timeout_s: float = 60.0
-    # simulation
-    sim_node_dir: Path | None = None
-    sim_node_agent_cmd: str = "racksdock-node-agent"
-    sim_faults_file: Path | None = None
     # static mode (this machine is the node; workflow tests only)
+    static_node_agent_cmd: str = "racksdock-node-agent"
     static_public_ip: str = "127.0.0.1"
     static_ssh_port: int = 22
     static_authorized_keys: Path = Path("/home/ubuntu/.ssh/authorized_keys")
     static_ssh_service: str | None = "ssh"  # restarted on "reboot" of a static node; None disables (tests)
     trust: TrustConfig = field(default_factory=TrustConfig.from_env)
-    dev_ssh_pubkey: str | None = None  # dev trust mode only: operator SSH public key added to every VM (RACKSDOCK_DEV_SSH_PUBKEY, file or line)
 
-    @property
-    def sim(self) -> bool:
-        return self.mode == "sim"
+    def __post_init__(self) -> None:
+        if self.mode not in MODES:
+            raise ValueError(f"host-agent mode {self.mode!r} is not supported (RACKSDOCK_HOST_AGENT_MODE: {' | '.join(MODES)})")
 
     @property
     def static(self) -> bool:
@@ -104,13 +103,13 @@ class HostAgentConfig:
 
     @property
     def deployment(self) -> str:
-        """Tier recorded in the registration: KVM VM (real, sim), Docker container (docker), or the machine itself (static, lab)."""
-        return {"real": "vm", "sim": "vm", "docker": "container", "static": "static", "dual": "dual"}.get(self.mode, "vm")
+        """Tier recorded in the registration: KVM VM (real), Docker container (docker), or the machine itself (static, lab)."""
+        return {"real": "vm", "docker": "container", "static": "static", "dual": "dual"}.get(self.mode, "vm")
 
     @property
     def metadata_carries_user_data(self) -> bool:
-        """sim and static VMs cannot read cloud-init's copy of the user-data, so the host sends it over the agent link."""
-        return self.mode in ("sim", "static")
+        """A static node cannot read cloud-init's copy of the user-data, so the host sends it over the agent link."""
+        return self.mode == "static"
 
     @classmethod
     def from_env(cls) -> HostAgentConfig:
@@ -130,9 +129,7 @@ class HostAgentConfig:
             heartbeat_interval_s=float(e("RACKSDOCK_HEARTBEAT_S", "30")),
             catalog_wait_s=float(e("RACKSDOCK_CATALOG_WAIT_S", "1800")),
             catalog_url=e("RACKSDOCK_CATALOG_URL"), catalog_sync_s=float(e("RACKSDOCK_CATALOG_SYNC_S", "600")),
-            sim_node_dir=Path(e("RACKSDOCK_SIM_NODE_DIR")) if e("RACKSDOCK_SIM_NODE_DIR") else None,
-            sim_node_agent_cmd=e("RACKSDOCK_SIM_NODE_AGENT_CMD", "racksdock-node-agent"),
-            sim_faults_file=Path(e("RACKSDOCK_SIM_FAULTS")) if e("RACKSDOCK_SIM_FAULTS") else None,
+            static_node_agent_cmd=e("RACKSDOCK_STATIC_NODE_AGENT_CMD", "racksdock-node-agent"),
             trust=TrustConfig.from_env(),
         )
         cfg.key_path = cfg.state_dir / "host.seed"
@@ -145,10 +142,10 @@ class HostAgentConfig:
                                         nat_ssh_port=int(e("RACKSDOCK_NAT_SSH_PORT", "20022")), sriov_vf_pci=e("RACKSDOCK_SRIOV_VF_PCI"),
                                         expose=e("RACKSDOCK_NAT_EXPOSE", "all"),
                                         reserved_ports=[int(p) for p in e("RACKSDOCK_NAT_RESERVED_PORTS", "22").split(",") if p.strip()])
-        if cfg.sim or cfg.static:
+        if cfg.static:
             cfg.agent_transport = "tcp"
             if not e("RACKSDOCK_AGENT_PORT"):
-                cfg.agent_port = 0  # ephemeral: several simulated hosts can share one machine
+                cfg.agent_port = 0  # ephemeral
         if cfg.docker or cfg.dual:
             if cfg.docker:
                 cfg.agent_transport = "tcp"  # dual keeps vsock for VMs and adds the TCP listener for containers
@@ -163,7 +160,4 @@ class HostAgentConfig:
         cfg.static_ssh_port = int(e("RACKSDOCK_STATIC_SSH_PORT", "22"))
         cfg.static_authorized_keys = Path(e("RACKSDOCK_STATIC_AUTHORIZED_KEYS", "/home/ubuntu/.ssh/authorized_keys"))
         cfg.static_ssh_service = e("RACKSDOCK_STATIC_SSH_SERVICE", "ssh") or None
-        k = e("RACKSDOCK_DEV_SSH_PUBKEY")
-        if k and cfg.trust.dev:
-            cfg.dev_ssh_pubkey = Path(k).read_text() if Path(k).exists() else k
         return cfg

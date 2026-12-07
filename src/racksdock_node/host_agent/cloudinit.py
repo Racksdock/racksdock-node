@@ -11,8 +11,7 @@ from racksdock_subnet.core.agentproto import Metadata
 
 
 def vendor_data(meta: Metadata, extra_files: dict[str, str] | None = None) -> str:
-    """Platform metadata for the node-agent. `extra_files` (path -> content) are written root-only; the host-agent uses them to
-    hand dev-trust-mode material (dev CA, simulated node identity, node-agent env) to a real VM. Never used in production."""
+    """Platform metadata for the node-agent. `extra_files` (path -> content) are written root-only; the host-agent passes none."""
     files = [
         {"path": "/etc/racksdock/metadata.json", "permissions": "0644", "content": json.dumps(meta.model_dump(exclude={"user_data"}), sort_keys=True) + "\n"},
         {"path": "/etc/racksdock/image-version", "permissions": "0644", "content": meta.image_version + "\n"},

@@ -10,7 +10,7 @@ Responsibilities
 - `restart`, `gpu_reset`, `announce_maintenance`, `bootstrap_identity` (boots a verify VM to collect the eight GPU identities and writes a registration draft for the miner neuron).
 - Heartbeats, host inventory for cross-checks, a signed action log streamed to the platform.
 
-Modes: `RACKSDOCK_HOST_AGENT_MODE=real` (libvirt/QEMU) or `sim` (the "VM" is a `racksdock-node-agent --mode sim` process plus a fake SSH banner listener; used by the simulator and tests).
+Modes: `RACKSDOCK_HOST_AGENT_MODE=real` (libvirt/QEMU), `docker` (container tier), `dual` (both) or `static` (the machine itself; lab workflow tests only).
 
 `host-image/` (repo root) holds the mkosi configuration and first-boot scripts for the host OS.
 
@@ -37,10 +37,6 @@ At start in `real` mode the host-agent destroys stale `racksdock-*` VMs and tagg
 restart; it would hold the GPUs) and logs `preflight:` problems (tools, OVMF, /dev/kvm, vhost_vsock, libvirt network, vfio binding,
 hugepages). Images are addressed by catalog version: `<image_dir>/<os>_<release>.qcow2`, verified against
 `manifest.signed.json` + `catalog.pub` in the same directory.
-
-In dev trust mode on real hardware (GPUs without device attestation) the host passes the dev CA certificates (never its private
-keys), the node's simulated identity and `/etc/racksdock/node-agent.env` to the VM through cloud-init vendor-data. Production hosts
-have no dev CA material and pass nothing.
 
 ## Container tier (`RACKSDOCK_HOST_AGENT_MODE=docker`)
 

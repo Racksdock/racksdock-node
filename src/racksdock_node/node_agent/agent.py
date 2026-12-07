@@ -11,8 +11,7 @@ from racksdock_subnet.core.keys import SigningKey
 from racksdock_subnet.core.nonce import compose_boot_nonce, ssh_host_key_bytes_from_line
 from racksdock_subnet.core.schemas import BootEvidence, Challenge, ChallengeResponse, InstanceStatus, StatusUpdate, VmMode
 from racksdock_subnet.core.userdata import user_data_hash
-from racksdock_subnet.verifier.collectors import NvattestCliCollector, SimulatedCollector
-from racksdock_subnet.verifier.devca import DevCA
+from racksdock_subnet.verifier.collectors import NvattestCliCollector
 
 from . import __version__
 from .config import NodeAgentConfig
@@ -41,11 +40,6 @@ class NodeAgent:
         self._last_status: dict | None = None
 
     def _make_collector(self):
-        # dev trust mode uses the dev CA even on real hardware (tests without NVIDIA device attestation)
-        if self.cfg.sim or self.cfg.trust.dev:
-            if self.cfg.trust.dev_ca_dir is None or self.cfg.sim_node_dir is None:
-                raise RuntimeError("dev trust mode needs RACKSDOCK_DEV_CA_DIR and RACKSDOCK_SIM_NODE_DIR")
-            return SimulatedCollector(DevCA(self.cfg.trust.dev_ca_dir), self.cfg.sim_node_dir)
         return NvattestCliCollector(self.cfg.trust.nvattest_bin)
 
     # ---- boot sequence -----------------------------------------------------
@@ -139,7 +133,7 @@ class NodeAgent:
             status=InstanceStatus.pending, status_details="attested; applying cloud-init" + ("" if disk_ok else "; data disk unavailable"),
             ssh_port=m.ssh_port, ssh_host_key_line=self.host_key_line).model_dump(mode="json")))
         ok = await wait_cloud_init(self.cfg)
-        if self.cfg.sim or (user_data and b"metrics.enabled" in user_data):
+        if user_data and b"metrics.enabled" in user_data:
             try:
                 self._metrics_server = await serve_metrics(self.cfg.metrics_port)
             except OSError as e:

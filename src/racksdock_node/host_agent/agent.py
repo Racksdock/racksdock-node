@@ -73,24 +73,17 @@ class HostAgent:
 
     # ---- setup ---------------------------------------------------------------
     def _make_backend(self) -> HypervisorBackend:
-        if self.cfg.sim:
-            from .hypervisor.sim_backend import SimBackend
-
-            return SimBackend(self.cfg.agent_port, self.cfg.trust.dev_ca_dir, self.cfg.sim_node_dir, self.cfg.sim_node_agent_cmd, self.cfg.sim_faults_file)
         if self.cfg.static:
             from .hypervisor.static_backend import StaticBackend
 
-            env = {}
-            if self.cfg.trust.dev:
-                env.update({"RACKSDOCK_TRUST_MODE": "dev", "RACKSDOCK_DEV_CA_DIR": str(self.cfg.trust.dev_ca_dir), "RACKSDOCK_SIM_NODE_DIR": str(self.cfg.sim_node_dir)})
             return StaticBackend(self.cfg.agent_port, self.cfg.static_public_ip, self.cfg.static_ssh_port, self.cfg.static_authorized_keys,
-                                 self.cfg.sim_node_agent_cmd, env, self.cfg.state_dir / "static", ssh_service=self.cfg.static_ssh_service)
+                                 self.cfg.static_node_agent_cmd, None, self.cfg.state_dir / "static", ssh_service=self.cfg.static_ssh_service)
         if self.cfg.docker or self.cfg.dual:
             from .hypervisor.docker_backend import DockerBackend
 
             n = self.cfg.network
             docker = DockerBackend(public_ip=n.public_ip, ssh_port=n.nat_ssh_port, data_dir=self.cfg.docker_data_dir, image_dir=self.cfg.image_dir,
-                                   image_repo=self.cfg.docker_image_repo, guest_files=self._dev_guest_files(), agent_port=self.cfg.agent_port,
+                                   image_repo=self.cfg.docker_image_repo, agent_port=self.cfg.agent_port,
                                    agent_host=self.cfg.agent_bind_host, privileged=self.cfg.docker_privileged, shm_gb=self.cfg.docker_shm_gb, bridge=self.cfg.docker_bridge,
                                    data_gb=self.cfg.docker_data_gb, expose=n.expose, reserved_ports=n.reserved_ports)
             if self.cfg.docker:
@@ -98,31 +91,13 @@ class HostAgent:
             from .hypervisor.dual_backend import DualBackend
             from .hypervisor.libvirt_backend import LibvirtBackend
 
-            vm = LibvirtBackend(bridge=n.bridge, public_ip=n.public_ip, net_mode=n.mode, nat_network=n.nat_network, nat_ssh_port=n.nat_ssh_port, guest_files=self._dev_guest_files(), expose=n.expose, reserved_ports=n.reserved_ports)
+            vm = LibvirtBackend(bridge=n.bridge, public_ip=n.public_ip, net_mode=n.mode, nat_network=n.nat_network, nat_ssh_port=n.nat_ssh_port, expose=n.expose, reserved_ports=n.reserved_ports)
             return DualBackend(vm, docker, self.cfg.resources, self.cfg.state_dir)
         from .hypervisor.libvirt_backend import LibvirtBackend
 
         n = self.cfg.network
         return LibvirtBackend(bridge=n.bridge, public_ip=n.public_ip, net_mode=n.mode, nat_network=n.nat_network, nat_ssh_port=n.nat_ssh_port,
-                              guest_files=self._dev_guest_files(), expose=n.expose, reserved_ports=n.reserved_ports)
-
-    def _dev_guest_files(self) -> dict[str, str]:
-        """Dev trust mode on real hardware (GPUs without device attestation): the VM needs the dev CA certificates and this node's
-        simulated identity, which the host hands over through cloud-init vendor-data. Private CA keys never leave the platform;
-        the node's simulated device keys are the dev stand-in for keys a real GPU holds in hardware. Empty in production."""
-        t = self.cfg.trust
-        if not t.dev or t.dev_ca_dir is None or self.cfg.sim_node_dir is None:
-            return {}
-        files = {"/etc/racksdock/node-agent.env": "RACKSDOCK_TRUST_MODE=dev\nRACKSDOCK_DEV_CA_DIR=/etc/racksdock/devca\nRACKSDOCK_SIM_NODE_DIR=/etc/racksdock/node\n"}
-        # the operator's dev SSH key (RACKSDOCK_DEV_SSH_PUBKEY) is NOT part of these files: it only rides on bootstrap launches
-        # (VmSpec.operator_keys); a tenant's or validator's rental never carries a key its owner did not choose
-        for src, dst in ((Path(t.dev_ca_dir), "/etc/racksdock/devca"), (Path(self.cfg.sim_node_dir), "/etc/racksdock/node")):
-            if not src.exists():
-                raise RuntimeError(f"dev trust mode: {src} missing (racksdock-verify devca fetch / fetch-node)")
-            for f in sorted(src.rglob("*")):
-                if f.is_file() and not (dst.endswith("devca") and f.suffix == ".key"):
-                    files[f"{dst}/{f.relative_to(src)}"] = f.read_text()
-        return files
+                              expose=n.expose, reserved_ports=n.reserved_ports)
 
     def _load_node_id(self) -> str | None:
         p = self.cfg.state_dir / "node_id"
@@ -185,7 +160,7 @@ class HostAgent:
 
     # ---- catalog: the platform publishes signed image releases; the host keeps the kinds it runs in sync and reports what it has
     def _inventory(self) -> list[str] | None:
-        if self.cfg.sim or self.cfg.static:
+        if self.cfg.static:
             return None
         from racksdock_node.images.sync import local_images
 
@@ -214,7 +189,7 @@ class HostAgent:
         log.info("host-agent started: mode=%s node_id=%s host_key=%s platform=%s region=%s", self.cfg.mode, (self.node_id or "unregistered")[:24],
                  self.key.public.hex[:12], self.cfg.platform_ws, self.cfg.region)
         await self.agentlink.start()
-        if self.cfg.sim or self.cfg.static:
+        if self.cfg.static:
             # process-based backends need the actual bound port
             self.backend.agent_port = self.agentlink.port  # type: ignore[attr-defined]
         else:
@@ -231,7 +206,7 @@ class HostAgent:
                         continue  # the adopted rental holds the pool; that is not a host problem
                     log.warning("preflight: %s", problem)
         hb = asyncio.create_task(self._heartbeat_loop())
-        cat = asyncio.create_task(self._catalog_loop()) if not (self.cfg.sim or self.cfg.static) else None
+        cat = asyncio.create_task(self._catalog_loop()) if not self.cfg.static else None
         try:
             await self.platform.run()
         finally:
@@ -288,8 +263,7 @@ class HostAgent:
             spec = VmSpec(instance_id=lc.instance_id, image=lc.image, image_version=lc.image_version, user_data=lc.user_data, metadata=meta,
                           resources=self.cfg.resources, vm_dir=self.cfg.vm_dir / lc.instance_id,
                           image_path=vm_image_path(self.cfg.image_dir, lc.image_version, lc.image), hostname=f"racksdock-{lc.instance_id[-8:]}", deployment=lc.deployment,
-                          public_ip=self.cfg.network.public_ip, ssh_port=lc.ssh_port,
-                          operator_keys=(self.cfg.dev_ssh_pubkey.strip() + "\n") if self.cfg.dev_ssh_pubkey and lc.instance_id.startswith("bootstrap-") else None)
+                          public_ip=self.cfg.network.public_ip, ssh_port=lc.ssh_port)
             self.current_launch = lc
             self._teardown_ack.clear()
             self._last_evidence_at = 0.0
@@ -354,7 +328,7 @@ class HostAgent:
         hard = bool(cmd.payload.get("hard", False))
         await self.backend.reboot(self.current, hard=hard)
         self.log.record("vm_rebooted", instance_id=self.current.instance_id, hard=hard)
-        if self.cfg.sim or self.cfg.static:
+        if self.cfg.static:
             # process-based backends: relaunch the node-agent so it reconnects (disk is kept)
             lc = self.current_launch
             if lc:
@@ -421,7 +395,7 @@ class HostAgent:
             # unknown inventory means "still downloading", not "present"
             return self.images is not None and any(i.startswith(image_version + ":") for i in self.images)
 
-        if not (self.cfg.sim or self.cfg.static) and not have_image():
+        if not self.cfg.static and not have_image():
             waited = 0.0
             while waited < self.cfg.catalog_wait_s and not have_image():
                 if waited % 60 == 0:

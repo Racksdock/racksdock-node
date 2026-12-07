@@ -11,17 +11,10 @@ def test_resolve_data_device_prefers_configured_then_virtio_serial(tmp_path, mon
     assert resolve_data_device(cfg) == str(tmp_path / "configured")
 
 
-def test_data_disk_open_is_idempotent_and_erase_only_touches_opened(tmp_path):
-    cfg = NodeAgentConfig(mode="sim", state_dir=tmp_path)
-    d = DataDisk(cfg)
-    assert d.open() and d.opened
-    key = bytes(d.key)
-    assert d.open() and bytes(d.key) == key  # second open: no reformat, same key
-    d.erase()
-    assert d.key is None
+def test_data_disk_erase_only_touches_what_open_set_up(tmp_path):
     cold = DataDisk(NodeAgentConfig(mode="real", state_dir=tmp_path, data_device=str(tmp_path / "missing")))
     cold.erase()  # nothing opened: must not run cryptsetup/umount
-    assert cold.device is None
+    assert cold.device is None and cold.key is None and not cold.opened
 
 
 def test_data_disk_adopts_an_already_open_disk_after_an_agent_restart(tmp_path, monkeypatch):

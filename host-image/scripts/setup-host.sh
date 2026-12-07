@@ -7,14 +7,12 @@
 # Inputs (environment):
 #   REPOS          directory holding racksdock-subnet and racksdock-node (plus racksdock-platform for single-box tests;
 #                  a real miner node does not need it); default: three levels up from this file
-#   PLATFORM_URL   marketplace HTTP URL (dev trust mode fetches the dev CA and this node's simulated identity from it);
-#                  empty = single-box test: a local dev CA is created in /etc/racksdock/devca (the marketplace reuses it)
+#   PLATFORM_URL   marketplace HTTP URL (empty = a marketplace on this machine, http://127.0.0.1:8000)
 #   PLATFORM_WS    host-agent WebSocket (default: PLATFORM_URL with ws:// and /v1/hosts/ws)
 #   MINER_HOTKEY   ss58 hotkey written into host-agent.env (default: placeholder for tests)
 #   REGION         optional label (datacenter / city, e.g. de-fra-1). The platform detects the node's country from the host
 #                  agent's address; the label is shown alongside and never overrides it
 #   PROFILE        RACKSDOCK_PROFILE (default: b300x8)
-#   TRUST_MODE     prod | dev (dev: the platform's dev CA stands in for NVIDIA device attestation, tests only; default prod)
 #   DEPLOYMENT     vm (default: KVM VM, needs bare metal or nested virtualization) | dual (bare metal offering BOTH tiers: the
 #                  customer picks at launch; the host-agent rebinds the GPUs between VFIO and the NVIDIA driver) | container (Docker tier: a root container with
 #                  all GPUs via the NVIDIA container toolkit, nested Docker, host-managed encrypted /data; works on any machine with
@@ -36,7 +34,7 @@ trap 'echo "setup-host.sh: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPOS="${REPOS:-$(cd "$HERE/../../.." && pwd)}"
 PLATFORM_URL="${PLATFORM_URL:-}"
-PROFILE="${PROFILE:-b300x8}"; TRUST_MODE="${TRUST_MODE:-prod}"; NET_MODE="${NET_MODE:-nat}"; NAT_SSH_PORT="${NAT_SSH_PORT:-20022}"
+PROFILE="${PROFILE:-b300x8}"; NET_MODE="${NET_MODE:-nat}"; NAT_SSH_PORT="${NAT_SSH_PORT:-20022}"
 DEPLOYMENT="${DEPLOYMENT:-vm}"
 REGION="${REGION:-}"; MINER_HOTKEY="${MINER_HOTKEY:-}"
 # the node's location is detected by the platform from the address this host agent connects from (country-level GeoIP);
@@ -206,34 +204,7 @@ PKGS=(-e "$REPOS/racksdock-subnet[validator,chain]" -e "$REPOS/racksdock-node[nv
 /opt/racksdock/venv/bin/pip install -q "${PKGS[@]}"
 mkdir -p /var/lib/racksdock/images /var/lib/racksdock/vms /var/lib/racksdock-host-agent
 
-TRUST_ENV=""
-if [ "$TRUST_MODE" = dev ]; then
-  step "9. dev trust: dev CA + simulated identity for this node's GPUs (GPUs without device attestation)"
-  COUNT=$(jq '.gpu_pci | length' /etc/racksdock/resources.json)
-  PCI_ID=$(jq -r .pci_id /etc/racksdock/gpu-facts.json); MEM_MIB=$(jq -r .memory_mib /etc/racksdock/gpu-facts.json)
-  V=/opt/racksdock/venv/bin/racksdock-verify
-  if [ -n "$PLATFORM_URL" ]; then
-    RACKSDOCK_PROFILE=$PROFILE $V devca fetch "$PLATFORM_URL" /etc/racksdock/devca
-    # keep an identity already issued for this host (its node_id must not change on a rerun); issue one only if missing
-    if [ "$(ls /etc/racksdock/node/devices 2>/dev/null | grep -c '\.pem$')" = "$COUNT" ] && [ -z "${REISSUE_IDENTITY:-}" ]; then
-      echo "node identity present (${COUNT} devices); keeping it (REISSUE_IDENTITY=1 to replace)"
-    else
-      RACKSDOCK_PROFILE=$PROFILE $V devca fetch-node "$PLATFORM_URL" /etc/racksdock/node --count "$COUNT" --pci-id "$PCI_ID" --memory-mib "$MEM_MIB"
-    fi
-  else
-    [ -f /etc/racksdock/devca/root.pem ] || $V devca init /etc/racksdock/devca
-    RACKSDOCK_PROFILE=$PROFILE $V devca issue-node /etc/racksdock/devca /etc/racksdock/node --count "$COUNT" --pci-id "$PCI_ID" --memory-mib "$MEM_MIB"
-  fi
-  TRUST_ENV=$'RACKSDOCK_TRUST_MODE=dev\nRACKSDOCK_DEV_CA_DIR=/etc/racksdock/devca\nRACKSDOCK_SIM_NODE_DIR=/etc/racksdock/node'
-  # operator SSH key for every VM (debugging only; the key you use to reach this box, unless DEV_SSH_PUBKEY names another file)
-  for k in "${DEV_SSH_PUBKEY:-}" /root/.ssh/id_ed25519.pub /root/.ssh/id_rsa.pub /root/.ssh/authorized_keys; do
-    [ -n "$k" ] && [ -s "$k" ] && { TRUST_ENV="$TRUST_ENV"$'\n'"RACKSDOCK_DEV_SSH_PUBKEY=$k"; break; }
-  done
-else
-  TRUST_ENV="RACKSDOCK_TRUST_MODE=prod"
-fi
-
-step "10. host-agent configuration"
+step "9. host-agent configuration"
 PUBLIC_IP="${PUBLIC_IP:-$(ip -j route get 1.1.1.1 2>/dev/null | jq -r '.[0].prefsrc' 2>/dev/null || hostname -I | awk '{print $1}')}"
 WS="${PLATFORM_WS:-$(echo "${PLATFORM_URL:-http://127.0.0.1:8000}" | sed -E 's#^http#ws#')/v1/hosts/ws}"
 cat > /etc/racksdock/host-agent.env <<ENV
@@ -250,7 +221,7 @@ RACKSDOCK_NET_MODE=$NET_MODE
 RACKSDOCK_NET_BRIDGE=${BRIDGE:-br0}
 RACKSDOCK_NAT_SSH_PORT=$NAT_SSH_PORT
 RACKSDOCK_PUBLIC_IP=$PUBLIC_IP
-$TRUST_ENV
+RACKSDOCK_TRUST_MODE=prod
 ENV
 if [ "$DEPLOYMENT" = container ]; then
   # container hosts have no libvirt: the unit depends on docker instead
