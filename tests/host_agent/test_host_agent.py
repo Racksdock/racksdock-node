@@ -51,7 +51,7 @@ def test_domain_xml_has_all_passthrough_devices(tmp_path):
 
 
 def test_domain_xml_lab_host_options(tmp_path):
-    """Single-IP lab host: NAT network, no hugepages, virtio data disk, GeForce audio functions passed through with the GPUs."""
+    """Single-IP lab host: NAT network, no hugepages, virtio data disk, the other functions of a GPU's IOMMU group passed through with the GPUs."""
     res = VmResources(gpu_pci=[f"0000:{b}:00.0" for b in ("01", "25", "41", "61", "81", "a1", "c1", "e1")],
                       extra_pci=[f"0000:{b}:00.1" for b in ("01", "25", "41", "61", "81", "a1", "c1", "e1")],
                       vcpus=120, memory_gb=439, data_disk_gb=500, hugepage_kib=0)

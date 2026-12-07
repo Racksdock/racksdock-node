@@ -25,7 +25,7 @@ def test_data_disk_open_is_idempotent_and_erase_only_touches_opened(tmp_path):
 
 
 def test_data_disk_adopts_an_already_open_disk_after_an_agent_restart(tmp_path, monkeypatch):
-    """A node-agent restarted inside a running VM (OOM-killed during a tenant job on the 8x4090 box) found the LUKS mapper already
+    """A node-agent restarted inside a running VM (OOM-killed during a tenant job) found the LUKS mapper already
     open and crashed re-formatting it, every 2 s for hours. It must adopt the open disk instead."""
     import subprocess as sp
 

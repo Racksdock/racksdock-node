@@ -41,7 +41,7 @@ class NodeAgent:
         self._last_status: dict | None = None
 
     def _make_collector(self):
-        # dev trust mode uses the dev CA even on real hardware (e.g. Ampere GPUs, which have no device attestation)
+        # dev trust mode uses the dev CA even on real hardware (tests without NVIDIA device attestation)
         if self.cfg.sim or self.cfg.trust.dev:
             if self.cfg.trust.dev_ca_dir is None or self.cfg.sim_node_dir is None:
                 raise RuntimeError("dev trust mode needs RACKSDOCK_DEV_CA_DIR and RACKSDOCK_SIM_NODE_DIR")

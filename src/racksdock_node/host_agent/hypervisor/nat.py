@@ -9,7 +9,7 @@ private bridge (libvirt NAT network for VMs, docker0 for containers). Two exposu
 
 The catch-alls match on the host's EXTERNAL interface (`ext_iface`, the device of the default route), not on the public address:
 many hosts sit behind a provider's 1:1 NAT and see their public IP only as the destination of packets that already carry the
-host's private address (the 4090 box: public 103.x, interface 172.19.x). Matching the interface also keeps the rental's own
+host's private address (public 103.x, interface 172.19.x). Matching the interface also keeps the rental's own
 traffic to the host (DHCP/DNS on the libvirt or docker bridge) out of the catch-all.
 
 Every rule carries a comment tag `racksdock-nat-<instance_id>` so it can be removed by tag at teardown or at host-agent start.

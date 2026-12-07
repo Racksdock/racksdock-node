@@ -2,7 +2,7 @@
 # Turn a plain Ubuntu 22.04/24.04 bare-metal server into a racksdock host WITHOUT reimaging it: the same result the turnkey host
 # image (host-image/) produces, applied to an existing OS. Run as root. Idempotent; rerun after fixing a reported problem.
 #
-#   REPOS=/root/racksdock PLATFORM_URL=http://127.0.0.1:8000 PROFILE=rtx4090x8-dev TRUST_MODE=dev bash setup-host.sh
+#   REPOS=/root/racksdock PLATFORM_URL=https://<platform> PROFILE=b300x8 MINER_HOTKEY=<ss58> bash setup-host.sh
 #
 # Inputs (environment):
 #   REPOS          directory holding racksdock-subnet and racksdock-node (plus racksdock-platform for single-box tests;
@@ -14,7 +14,7 @@
 #   REGION         optional label (datacenter / city, e.g. de-fra-1). The platform detects the node's country from the host
 #                  agent's address; the label is shown alongside and never overrides it
 #   PROFILE        RACKSDOCK_PROFILE (default: b300x8)
-#   TRUST_MODE     prod | dev (dev: GPUs without device attestation, e.g. Ampere/Ada test boxes; default prod)
+#   TRUST_MODE     prod | dev (dev: the platform's dev CA stands in for NVIDIA device attestation, tests only; default prod)
 #   DEPLOYMENT     vm (default: KVM VM, needs bare metal or nested virtualization) | dual (bare metal offering BOTH tiers: the
 #                  customer picks at launch; the host-agent rebinds the GPUs between VFIO and the NVIDIA driver) | container (Docker tier: a root container with
 #                  all GPUs via the NVIDIA container toolkit, nested Docker, host-managed encrypted /data; works on any machine with
@@ -28,7 +28,7 @@
 #   HUGEPAGE_KIB   1048576 to back the VM with 1 GiB hugepages; default 0
 #   HUGEPAGES_GB   reserve this many 1 GiB pages at boot (adds default_hugepagesz=1G hugepagesz=1G hugepages=N iommu=pt to GRUB,
 #                  needs a reboot; implies HUGEPAGE_KIB=1048576). Recommended: the VM's memory_gb + 1. Without hugepages, GPU DMA
-#                  into guest memory goes through 4 KiB IOMMU mappings (NCCL over host memory measured 1.3 GB/s on the 8x4090 box).
+#                  into guest memory goes through 4 KiB IOMMU mappings, which is many times slower.
 #   PYTHON         interpreter >= 3.11 for the racksdock venv (default: python3.11 or python3; deadsnakes is added on 22.04)
 set -euo pipefail
 trap 'echo "setup-host.sh: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR

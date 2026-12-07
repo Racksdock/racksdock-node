@@ -37,7 +37,7 @@ id differs. `dev/vmtest/build-container-images.sh verify ubuntu24.04` does build
 
 DCGM in the `verify` images is `datacenter-gpu-manager-4-cuda-all`: DCGM loads the diag plugin set matching the **host's** driver
 (`plugins/cuda12` on a CUDA 12 driver, `cuda13` on CUDA 13), so an image with only the `-cuda13` package aborts `dcgmi diag` with
-"Cannot load plugins ... plugins/cuda12" on hosts that still run a CUDA 12 driver (seen on a third-party A100 VM, release v2026.10.1).
+"Cannot load plugins ... plugins/cuda12" on hosts that still run a CUDA 12 driver (seen with release v2026.10.1).
 
 ### Patch releases
 

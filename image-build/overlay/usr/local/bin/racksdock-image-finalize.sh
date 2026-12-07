@@ -77,7 +77,7 @@ curl -fsSL -o /tmp/stream.c https://www.cs.virginia.edu/stream/FTP/Code/stream.c
   && gcc -O3 -fopenmp -DSTREAM_ARRAY_SIZE=400000000 -DNTIMES=20 -o /usr/local/bin/stream_c.exe /tmp/stream.c || echo "NOTE: STREAM not compiled"
 
 if [ "$OS" = "verify" ]; then
-  # DCGM: package names changed across releases (not available for GeForce-only test boxes either); Q4 is skipped when absent
+  # DCGM: package names changed across releases; Q4 is skipped when absent
   # cuda-all ships the diag plugins for every CUDA line: DCGM picks the plugin set matching the HOST driver, so a cuda13-only
   # install fails with "Cannot load plugins ... plugins/cuda12" on hosts still running a CUDA 12 driver
   apt-get install -y -q datacenter-gpu-manager-4-cuda-all || apt-get install -y -q datacenter-gpu-manager-4-cuda13 || apt-get install -y -q datacenter-gpu-manager-4-cuda12 \

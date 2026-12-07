@@ -2,8 +2,8 @@
 # Bind the PCI functions the VM receives to vfio-pci. Idempotent; runs at boot (racksdock-bind-vfio.service) and from setup-host.sh.
 #   with /etc/racksdock/resources.json: gpu_pci + extra_pci + nvswitch_pci + nvme_pci + nic_vf_pci (the host-agent's view)
 #   without it:                          every NVIDIA GPU (class 0300/0302) and NVSwitch (class 0680)
-# For every GPU, the other endpoint functions in its IOMMU group are bound as well (VFIO needs the whole group; e.g. a GeForce
-# card's HDMI audio function). PCI bridges are never bound. NVMe/NIC groups are NOT expanded: an unrelated device in such a
+# For every GPU, the other endpoint functions in its IOMMU group are bound as well (VFIO needs the whole
+# group). PCI bridges are never bound. NVMe/NIC groups are NOT expanded: an unrelated device in such a
 # group is a host layout problem that discover-resources reports instead.
 set -euo pipefail
 modprobe vfio-pci

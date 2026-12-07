@@ -27,8 +27,8 @@ Modes: `RACKSDOCK_HOST_AGENT_MODE=real` (libvirt/QEMU) or `sim` (the "VM" is a `
 
 `host-image/scripts/setup-host.sh` turns an existing Ubuntu 22.04/24.04 bare-metal server into a host without reimaging
 (packages, modules, libvirt network, driver unbinding, resource discovery, vfio binding, venv, env). `racksdock-discover-resources`
-writes `/etc/racksdock/resources.json` (`VmResources`): GPUs, `extra_pci` (other endpoint functions in a GPU's IOMMU group, e.g.
-GeForce audio), NVSwitches, free non-root NVMe controllers (only with `--passthrough-nvme`: they are crypto-erased after every
+writes `/etc/racksdock/resources.json` (`VmResources`): GPUs, `extra_pci` (other endpoint functions in a GPU's IOMMU group),
+NVSwitches, free non-root NVMe controllers (only with `--passthrough-nvme`: they are crypto-erased after every
 rental), CPU/memory budget, `data_disk_gb` (virtio data disk when no NVMe is passed through), `hugepage_kib` (0 = no hugepage
 backing), `pci_mmio64_mb` (OVMF 64-bit MMIO window; 8xB300 needs about 2 TB). `bind-vfio.sh` binds the GPUs plus their IOMMU-group
 companions and the listed NVMe/NIC functions.

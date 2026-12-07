@@ -21,7 +21,7 @@ RestartSec=2
 RuntimeDirectory=racksdock
 RuntimeDirectoryPreserve=yes
 # No mount-namespace sandboxing (ProtectHome, ProtectSystem, PrivateTmp, ...): the agent mounts the encrypted data disk at /data
-# and that mount must be visible to the tenant, not only inside a private namespace (found on the 8x4090 test).
+# and that mount must be visible to the tenant, not only inside a private namespace.
 
 [Install]
 WantedBy=multi-user.target

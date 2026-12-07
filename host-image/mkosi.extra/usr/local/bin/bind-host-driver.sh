@@ -19,7 +19,7 @@ release() {  # $1 = address, $2 = driver the device should end up on ("" = whate
   echo "${drv}" > "$dev/driver_override" 2>/dev/null || true
 }
 for g in $GPUS; do release "$g" nvidia; done
-for x in $EXTRA; do release "$x" ""; done   # audio functions etc.: let the kernel pick (snd_hda_intel) or leave unbound
+for x in $EXTRA; do release "$x" ""; done   # other functions of the group: let the kernel pick a driver or leave unbound
 if ! lsmod | grep -q '^nvidia '; then
   modprobe nvidia   # probes every unbound device whose driver_override says nvidia
 fi

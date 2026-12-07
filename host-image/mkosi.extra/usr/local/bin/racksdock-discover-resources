@@ -3,7 +3,7 @@
 (schema: racksdock_subnet.core.schemas.VmResources). Standard library only; runs with the system python3.
 
   GPUs        every NVIDIA GPU function (class 0300/0302)
-  extra_pci   other endpoint functions in a GPU's IOMMU group (GeForce audio functions); VFIO needs the whole group
+  extra_pci   other endpoint functions in a GPU's IOMMU group; VFIO needs the whole group
   NVSwitch    class 0680, vendor 10de
   NVMe        with --passthrough-nvme: every controller except the root disk's that has no mounted/held namespace
   CPU/memory  all CPUs minus --reserve-cpus, MemTotal minus --reserve-mem-gb (or explicit --vcpus/--memory-gb)
