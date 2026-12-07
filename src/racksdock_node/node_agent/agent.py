@@ -11,7 +11,7 @@ from racksdock_subnet.core.keys import SigningKey
 from racksdock_subnet.core.nonce import compose_boot_nonce, ssh_host_key_bytes_from_line
 from racksdock_subnet.core.schemas import BootEvidence, Challenge, ChallengeResponse, InstanceStatus, StatusUpdate, VmMode
 from racksdock_subnet.core.userdata import user_data_hash
-from racksdock_subnet.verifier.collectors import NvattestCliCollector
+from racksdock_subnet.verifier.verifiers import build_collector
 
 from . import __version__
 from .config import NodeAgentConfig
@@ -40,7 +40,7 @@ class NodeAgent:
         self._last_status: dict | None = None
 
     def _make_collector(self):
-        return NvattestCliCollector(self.cfg.trust.nvattest_bin)
+        return build_collector(self.cfg.trust)  # nvattest with the configured evidence source (in-band corelib by default)
 
     # ---- boot sequence -----------------------------------------------------
     async def run(self) -> None:
@@ -106,7 +106,13 @@ class NodeAgent:
         ud_hash = user_data_hash(user_data)
         boot_nonce = compose_boot_nonce(m.tenant_nonce, ssh_host_key_bytes_from_line(self.host_key_line), user_data)
         t0 = time.perf_counter()
-        bundle = await asyncio.get_running_loop().run_in_executor(None, self.collector.collect, boot_nonce)
+        try:
+            bundle = await asyncio.get_running_loop().run_in_executor(None, self.collector.collect, boot_nonce)
+        except Exception as e:
+            # say why before giving up: without this the host (and the miner waiting on a bootstrap) only sees a timeout
+            log.error("GPU evidence collection failed: %s", e)
+            await conn.send(AgentMessage(type="evidence_error", payload={"error": str(e)[:600]}))
+            raise
         log.info("collected evidence for %d devices in %.1fs", len(bundle.devices), time.perf_counter() - t0)
         # local identity extraction (the platform/validator verifies; we only need ids for health hashes)
         try:

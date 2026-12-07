@@ -23,6 +23,12 @@ fi
 curl -fsSL "https://developer.download.nvidia.com/compute/cuda/repos/${DIST}/x86_64/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb
 dpkg -i /tmp/cuda-keyring.deb && apt-get update -q
 
+# NVIDIA device attestation, in every image: the node-agent collects the GPUs' evidence at each boot. nvattest (+ libnvat) is
+# NVIDIA's attestation CLI; libcorelib1 is the in-band evidence source it uses outside confidential-computing mode (Blackwell)
+NVATTEST_VERSION="${NVATTEST_VERSION:-2.1.0.1795211591-1}"; CORELIB_VERSION="${CORELIB_VERSION:-1.0.0.1772474517-1}"
+apt-get install -y -q "nvattest=${NVATTEST_VERSION}" "libnvat=${NVATTEST_VERSION}" "libcorelib1=${CORELIB_VERSION}"
+nvattest version
+
 # driver: pinned open-module server branch, then unpinned, then the proprietary branch, then the newest open server branch available
 MAJOR="${DRIVER%%.*}"
 if apt-get install -y -q "nvidia-driver-${MAJOR}-server-open=${DRIVER}-*"; then :

@@ -12,6 +12,18 @@ RUN apt-get update -q && apt-get install -y -q --no-install-recommends \
       openssh-server sudo ca-certificates curl jq pciutils python3 python3-venv build-essential gcc iproute2 iptables \
       docker.io cryptsetup nvme-cli util-linux procps \
     && rm -rf /var/lib/apt/lists/*
+# NVIDIA device attestation, in every image: the node-agent collects the GPUs' evidence at each boot. nvattest (+ libnvat) is
+# NVIDIA's attestation CLI; libcorelib1 is the in-band evidence source it uses outside confidential-computing mode (Blackwell).
+# All three come from NVIDIA's apt repository. `nvattest version` proves the binary runs in this image.
+ARG NVATTEST_VERSION=2.1.0.1795211591-1
+ARG CORELIB_VERSION=1.0.0.1772474517-1
+RUN . /etc/os-release && DIST="ubuntu$(echo "$VERSION_ID" | tr -d .)" \
+    && (grep -rqs "developer.download.nvidia.com/compute/cuda" /etc/apt/sources.list.d/ || \
+        (curl -fsSL "https://developer.download.nvidia.com/compute/cuda/repos/${DIST}/x86_64/cuda-keyring_1.1-1_all.deb" -o /tmp/cuda-keyring.deb && dpkg -i /tmp/cuda-keyring.deb && rm -f /tmp/cuda-keyring.deb)) \
+    && apt-get update -q \
+    && apt-get install -y -q --no-install-recommends "nvattest=${NVATTEST_VERSION}" "libnvat=${NVATTEST_VERSION}" "libcorelib1=${CORELIB_VERSION}" \
+    && nvattest version \
+    && rm -rf /var/lib/apt/lists/*
 # verify image extras (validator diagnostics and benchmarks)
 RUN if [ "$OS" = "verify" ]; then \
       . /etc/os-release && DIST="ubuntu$(echo "$VERSION_ID" | tr -d .)" \

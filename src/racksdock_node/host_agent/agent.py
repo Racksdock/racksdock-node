@@ -37,6 +37,10 @@ log = logging.getLogger("racksdock.host-agent")
 EVIDENCE_MIN_INTERVAL_S = 60.0  # boot evidence relayed at most this often once an instance is active
 
 
+class EvidenceCollectionError(RuntimeError):
+    """The node-agent of an instance reported that it could not collect GPU evidence."""
+
+
 class HostAgent:
     def __init__(self, cfg: HostAgentConfig, backend: HypervisorBackend | None = None):
         self.cfg = cfg
@@ -419,8 +423,14 @@ class HostAgent:
             return
         try:
             ev: BootEvidence = await asyncio.wait_for(self._pending_identity, timeout=self.cfg.boot_timeout_s)
-        except TimeoutError:
-            await self.platform.send(HostEvent(kind="error", command_id=cmd.command_id, payload={"error": "no evidence from bootstrap VM"}))
+        except (TimeoutError, EvidenceCollectionError) as e:
+            reason = f"the verify instance could not collect GPU evidence: {e}" if isinstance(e, EvidenceCollectionError) else "no evidence from bootstrap VM"
+            log.warning("bootstrap %s failed: %s", lc.instance_id, reason)
+            await self.platform.send(HostEvent(kind="error", command_id=cmd.command_id, payload={"error": reason}))
+            # a failed bootstrap does not leave its instance behind (it would hold the GPUs and keep restarting its agent)
+            async with self._lock:
+                if self.current and self.current.instance_id == lc.instance_id:
+                    await self._teardown_current(reason="bootstrap failed")
             return
         finally:
             self._pending_identity = None
@@ -485,6 +495,13 @@ class HostAgent:
                 return  # already active: re-attestations come through validator challenges; a crash-looping agent is not relayed every 2 s
             self._last_evidence_at = now
             await self.platform.send(HostEvent(kind="evidence", node_id=self.node_id, instance_id=iid, payload=env.model_dump()))
+        elif msg.type == "evidence_error":
+            # the node-agent could not read the GPUs' evidence (nvattest missing or failing): a waiting bootstrap ends now, with
+            # the reason, instead of at its timeout
+            err = str(msg.payload.get("error") or "unknown error")[:600]
+            log.warning("node-agent %s could not collect GPU evidence: %s", iid, err)
+            if self._pending_identity is not None and not self._pending_identity.done():
+                self._pending_identity.set_exception(EvidenceCollectionError(err))
         elif msg.type == "status":
             upd = StatusUpdate.model_validate(msg.payload)
             log.info("instance %s -> %s %s", iid, upd.status.value, upd.status_details or "")

@@ -318,3 +318,44 @@ def test_container_cpuset_matches_the_rented_cpu_count():
 
     assert container_cpuset(24, 28) == "0-23" and container_cpuset(120, 128) == "0-119"
     assert container_cpuset(128, 128) is None and container_cpuset(0, 128) is None and container_cpuset(8, 0) is None
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_ends_with_the_node_agents_reason_and_leaves_no_instance(tmp_path, monkeypatch):
+    """The verify instance cannot collect GPU evidence (nvattest missing or failing): the bootstrap ends at once with that reason
+    for the miner, and its instance is torn down instead of restarting its agent until the boot timeout."""
+    import asyncio
+    import types
+
+    from racksdock_subnet.core.agentproto import AgentMessage
+    from racksdock_subnet.core.schemas import HostCommand, LaunchCommand
+
+    from racksdock_node.host_agent.agent import HostAgent
+
+    a = HostAgent(_agent_cfg(tmp_path), backend=_FakeBackend())
+    a.images = ["verify_v1:container"]  # the catalog image is on the host: no wait for a download
+    sent, torn = [], []
+
+    async def fake_send(ev):
+        sent.append(ev)
+
+    async def fake_launch(cmd):
+        a.current = types.SimpleNamespace(instance_id=LaunchCommand.model_validate(cmd.payload).instance_id)
+
+    async def fake_teardown(reason):
+        torn.append(reason)
+        a.current = None
+
+    monkeypatch.setattr(a.platform, "send", fake_send)
+    monkeypatch.setattr(a, "_cmd_launch", fake_launch)
+    monkeypatch.setattr(a, "_teardown_current", fake_teardown)
+    task = asyncio.create_task(a._cmd_bootstrap_identity(HostCommand(kind="bootstrap_identity", command_id="c1", payload={"image": "verify", "image_version": "verify_v1"})))
+    for _ in range(200):
+        if a._pending_identity is not None and a.current is not None:
+            break
+        await asyncio.sleep(0.01)
+    await a._on_agent_message(AgentMessage(type="evidence_error", payload={"error": "nvattest not found"}))
+    await asyncio.wait_for(task, 5)
+    assert sent[-1].kind == "error" and sent[-1].command_id == "c1"
+    assert sent[-1].payload["error"] == "the verify instance could not collect GPU evidence: nvattest not found"
+    assert torn == ["bootstrap failed"] and a.current is None and a._pending_identity is None
