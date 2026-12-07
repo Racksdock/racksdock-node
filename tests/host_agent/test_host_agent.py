@@ -135,3 +135,38 @@ def test_the_agent_link_carries_the_evidence_of_a_full_node():
             await link.stop()
 
     assert asyncio.run(exchange(300_000)) == (300_000, 300_000)
+
+
+def test_two_bootstrap_requests_run_one_after_the_other():
+    """On the first real node the miner ran the register command twice: both requests shared one wait for the GPU evidence, so the
+    second failed with "object NoneType can't be used in 'await' expression" and left its instance running. Each request now has
+    the host to itself, and the one that waits says so."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from racksdock_subnet.core.schemas import HostCommand
+
+    from racksdock_node.host_agent.agent import HostAgent
+
+    async def scenario():
+        agent = HostAgent.__new__(HostAgent)  # only the command entry point is exercised: no backend, no platform
+        agent._bootstrap_lock = asyncio.Lock()
+        notes: list[tuple[str, str]] = []
+        steps: list[tuple[str, str]] = []
+
+        async def send(ev):
+            notes.append((ev.command_id, ev.payload["message"]))
+
+        async def one_bootstrap(cmd):
+            steps.append(("start", cmd.command_id))
+            await asyncio.sleep(0.05)
+            steps.append(("end", cmd.command_id))
+
+        agent.platform = SimpleNamespace(send=send)
+        agent._bootstrap_identity = one_bootstrap
+        await asyncio.gather(*(agent._cmd_bootstrap_identity(HostCommand(kind="bootstrap_identity", command_id=c)) for c in ("first", "second")))
+        return notes, steps
+
+    notes, steps = asyncio.run(scenario())
+    assert steps == [("start", "first"), ("end", "first"), ("start", "second"), ("end", "second")]
+    assert [c for c, _ in notes] == ["second"] and "another bootstrap is already running" in notes[0][1]

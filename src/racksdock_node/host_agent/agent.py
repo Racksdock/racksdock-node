@@ -69,6 +69,7 @@ class HostAgent:
         self.last_launch_error: str | None = None
         self.maintenance_until: str | None = None
         self._pending_identity: asyncio.Future | None = None
+        self._bootstrap_lock = asyncio.Lock()  # one bootstrap_identity command at a time
         self._teardown_ack: asyncio.Event = asyncio.Event()
         self._last_evidence_at: float = 0.0
         self._hello_count: int = 0
@@ -371,6 +372,17 @@ class HostAgent:
         await self.platform.send(HostEvent(kind="ack", command_id=cmd.command_id, node_id=self.node_id, payload={"maintenance_until": self.maintenance_until}))
 
     async def _cmd_bootstrap_identity(self, cmd: HostCommand) -> None:
+        """One bootstrap at a time: a second request (the miner ran the register command again while the first was still working)
+        waits for the first to finish, then runs its own. Run together they shared one wait for the GPU evidence (seen on the first
+        real node): the second failed with "object NoneType can't be used in 'await' expression" and left its instance running."""
+        if self._bootstrap_lock.locked():
+            msg = "another bootstrap is already running on this host; this request starts when it has finished"
+            log.info("bootstrap: %s", msg)
+            await self.platform.send(HostEvent(kind="log", command_id=cmd.command_id, payload={"message": msg}))
+        async with self._bootstrap_lock:
+            await self._bootstrap_identity(cmd)
+
+    async def _bootstrap_identity(self, cmd: HostCommand) -> None:
         """Boot a verify VM with a random nonce, derive gpu_ids from its evidence, write a registration draft. With reuse=true the
         stored identity (gpu_ids proven at the first bootstrap) is re-signed with this host's current profile, deployment tier and
         claimed spec: no VM is needed, so a node can change its offer while a rental runs; validators re-verify the hardware at the
@@ -412,7 +424,7 @@ class HostAgent:
             if not have_image():
                 await self.platform.send(HostEvent(kind="error", command_id=cmd.command_id, payload={"error": f"catalog image {image_version} is not on this host after {int(waited)}s; check `journalctl -u racksdock-host-agent` for the catalog sync"}))
                 return
-        self._pending_identity = loop.create_future()
+        pending = self._pending_identity = loop.create_future()
         self.last_launch_error = None
         lc = LaunchCommand(instance_id=f"bootstrap-{secrets.token_hex(4)}", node_id=self.node_id or "", mode=VmMode.verify, image=image,
                            image_version=image_version, user_data="#cloud-config\n{}\n", tenant_nonce=secrets.token_hex(32))
@@ -422,7 +434,7 @@ class HostAgent:
             await self.platform.send(HostEvent(kind="error", command_id=cmd.command_id, payload={"error": self.last_launch_error or "bootstrap VM did not start"}))
             return
         try:
-            ev: BootEvidence = await asyncio.wait_for(self._pending_identity, timeout=self.cfg.boot_timeout_s)
+            ev: BootEvidence = await asyncio.wait_for(pending, timeout=self.cfg.boot_timeout_s)
         except (TimeoutError, EvidenceCollectionError) as e:
             reason = f"the verify instance could not collect GPU evidence: {e}" if isinstance(e, EvidenceCollectionError) else "no evidence from bootstrap VM"
             log.warning("bootstrap %s failed: %s", lc.instance_id, reason)
