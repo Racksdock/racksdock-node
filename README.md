@@ -36,7 +36,7 @@ A RacksDock node is one physical 8× NVIDIA B300 server operated by a miner. Rac
 
 The server accepts no inbound control connection. The host agent dials out to the platform over a WebSocket and authenticates with the host's own Ed25519 key. Validators and the platform treat it as untrusted: everything it reports is checked again from inside the rental.
 
-RacksDock is a Bittensor subnet. The protocol, the verifier and the miner and validator commands are in [racksdock-subnet](https://github.com/Racksdock/racksdock-subnet); the marketplace API is in [racksdock-platform](https://github.com/Racksdock/racksdock-platform).
+RacksDock is a Bittensor subnet. The protocol, the verifier and the miner and validator commands are in [racksdock-subnet](https://github.com/Racksdock/racksdock-subnet).
 
 ## Deployment tiers
 
