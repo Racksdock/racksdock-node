@@ -147,11 +147,12 @@ Image builds need a Linux build host and are not part of CI. See [docs/images.md
 
 | Guide | Covers |
 |---|---|
-| [docs/host-agent.md](docs/host-agent.md) | Modes, networking, ports, container and dual tiers, catalog sync, restarts |
+| [docs/host-agent.md](docs/host-agent.md) | Modes, networking, ports, container and dual tiers, catalog sync, maintenance, restarts |
 | [docs/node-agent.md](docs/node-agent.md) | What the node agent does, in order |
 | [docs/node-agent-privileges.md](docs/node-agent-privileges.md) | Why the node agent runs as root and what limits it |
 | [docs/images.md](docs/images.md) | Building, signing and publishing catalog images |
 | [host-image/README.md](host-image/README.md) | The turnkey host image |
+| [CHANGELOG.md](CHANGELOG.md) | What changed, and what providers have to do |
 
 ## Contributing
 

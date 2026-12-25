@@ -95,6 +95,16 @@ accept, and the specific ssh forward `<public_ip>:<nat_ssh_port> -> rental:22` o
 known; containers get them right after `docker run` on their bridge address (Docker's own `-p` publishes ssh). `=ssh` keeps only the
 ssh forward. Rules are removed at teardown and at host-agent start for rentals the agent has no record of.
 
+## Maintenance
+
+`racksdock-miner maintenance --starts ... --ends ...` announces planned downtime. The platform takes the node off the list as soon as
+the announcement arrives, passes it to the host agent, and lists the node again once the end time has passed. Nothing has to be
+restarted for that.
+
+- The host agent keeps the end time in `<state_dir>/maintenance.json` and reports it in every heartbeat, also after a restart, until it is over.
+- A new announcement replaces the old one.
+- Times need a time zone, for example `2027-01-31T18:00:00Z`.
+
 ## Restarts
 
 The running rental is recorded in `<state_dir>/current.json` (handle + launch command) and re-adopted at start when it is still

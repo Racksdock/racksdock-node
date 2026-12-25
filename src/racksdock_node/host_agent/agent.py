@@ -31,6 +31,7 @@ from .actionlog import ActionLog
 from .agentlink import AgentLink
 from .config import HostAgentConfig
 from .hypervisor.base import HypervisorBackend, VmHandle, VmSpec
+from .maintenance import Maintenance
 from .platformlink import PlatformLink
 
 log = logging.getLogger("racksdock.host-agent")
@@ -67,7 +68,7 @@ class HostAgent:
         self.current_launch: LaunchCommand | None = None
         self.images: list[str] | None = None  # catalog images present ("<version>:<kind>"); None until the first inventory
         self.last_launch_error: str | None = None
-        self.maintenance_until: str | None = None
+        self.maintenance = Maintenance(cfg.state_dir / "maintenance.json")
         self._pending_identity: asyncio.Future | None = None
         self._bootstrap_lock = asyncio.Lock()  # one bootstrap_identity command at a time
         self._teardown_ack: asyncio.Event = asyncio.Event()
@@ -231,7 +232,7 @@ class HostAgent:
                                                                      host_image_version=self.cfg.host_image_version,
                                                                      vm_state=(await self.backend.state(self.current)) if self.current else None,
                                                                      instance_id=self.current.instance_id if self.current else None,
-                                                                     maintenance_until=self.maintenance_until, images=self.images).model_dump()))
+                                                                     maintenance_until=self.maintenance.until(), images=self.images).model_dump()))
 
     # ---- platform commands ---------------------------------------------------
     async def _on_command(self, cmd: HostCommand) -> None:
@@ -368,8 +369,8 @@ class HostAgent:
     _pending_challenges: dict[str, str] = {}
 
     async def _cmd_announce_maintenance(self, cmd: HostCommand) -> None:
-        self.maintenance_until = cmd.payload.get("ends_at")
-        await self.platform.send(HostEvent(kind="ack", command_id=cmd.command_id, node_id=self.node_id, payload={"maintenance_until": self.maintenance_until}))
+        self.maintenance.announce(cmd.payload.get("ends_at"))
+        await self.platform.send(HostEvent(kind="ack", command_id=cmd.command_id, node_id=self.node_id, payload={"maintenance_until": self.maintenance.until()}))
 
     async def _cmd_bootstrap_identity(self, cmd: HostCommand) -> None:
         """One bootstrap at a time: a second request (the miner ran the register command again while the first was still working)
