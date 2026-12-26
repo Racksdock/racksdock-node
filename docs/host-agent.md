@@ -97,12 +97,16 @@ ssh forward. Rules are removed at teardown and at host-agent start for rentals t
 
 ## Maintenance
 
-`racksdock-miner maintenance --starts ... --ends ...` announces planned downtime. The platform takes the node off the list as soon as
-the announcement arrives, passes it to the host agent, and lists the node again once the end time has passed. Nothing has to be
-restarted for that.
+`racksdock-miner maintenance --starts ... --ends ...` announces planned downtime. The node can be rented until the maintenance starts.
+The platform takes it off the list at the start time and lists it again once the end time has passed. Nothing has to be restarted
+for that.
+
+Maintenance that ends on or after 4 January 2027 has limits: at most 4 hours at a time and 8 hours in 30 days, announced at least
+24 hours before the start, and not while a customer rents the server. Only the minutes the server is offline in that time are excused in the score
+([the rules](https://github.com/Racksdock/racksdock-subnet#maintenance)).
 
 - The host agent keeps the end time in `<state_dir>/maintenance.json` and reports it in every heartbeat, also after a restart, until it is over.
-- A new announcement replaces the old one.
+- A new announcement replaces one that has not started yet.
 - Times need a time zone, for example `2027-01-31T18:00:00Z`.
 
 ## Restarts
