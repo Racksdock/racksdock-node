@@ -1,9 +1,9 @@
-"""Container tier (docs/01 §10): the rental is a root Docker container on the host's kernel with every GPU, nested Docker inside,
+"""Container tier: the rental is a root Docker container on the host's kernel with every GPU, nested Docker inside,
 an encrypted data volume managed by the host, sshd on a forwarded port, and the same node-agent as a VM (over TCP instead of
 vsock). Everything the host-agent does to a VM (launch, restart, destroy, wipe) maps to Docker commands here.
 
 Used where a KVM VM is impossible (cloud VMs without nested virtualization) or where a tenant prefers fast starts; validators
-score this tier at half (docs/04 §3.4)."""
+score this tier at half."""
 from __future__ import annotations
 
 import asyncio

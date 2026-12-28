@@ -1,19 +1,22 @@
 # node-agent privileges
 
-The node-agent runs **as root inside the VM**. Its work is privileged by nature: it formats and mounts the LUKS data disk, reads
-cloud-init's copy of the user-data (root-only) to bind its hash into the attestation nonce, and reads the GPUs. The VM is the
-tenant's trust domain: the tenant is root too, can read the agent's source (it ships in the image), and can stop it (the node is
-then scored on heartbeat and reachability only, docs/03 §5).
+The node agent runs **as root inside the rental**, in a VM and in a container. Its work needs that: it encrypts and mounts the data disk
+of a VM, reads cloud-init's copy of the user-data (readable by root only) to bind its hash into the attestation nonce, and reads the GPUs.
+The renter is root there too, can read the agent's source (it is part of the image) and can stop it. The node is then scored on heartbeat
+and reachability only.
 
 What limits the agent is its protocol, not its user id:
 
-- it only acts on messages from the host over vsock, and only two kinds: `metadata` (boot) and signed `challenge` records whose
-  fields are allowlisted (attestation, health counters, 2-second micro-benchmark); everything else is ignored;
-- it has **no shutdown, reboot or power command** (a test greps the package source for them); after `teardown` it erases the disk
-  key, acknowledges and exits, and the host-agent ends the VM;
-- it never opens listening sockets except the optional tenant metrics endpoint;
-- the data-disk erase path only touches a device the agent itself set up (`DataDisk.opened`).
+- it acts only on messages from the host agent (vsock in a VM, TCP in a container), and only on four kinds: `metadata` (boot),
+  `challenge`, `teardown` and `ping`; everything else is ignored;
+- a `challenge` must carry a valid signature and can ask for three things only: attestation evidence, the
+  [health report](node-agent.md#the-health-report) and a short benchmark;
+- it has **no shutdown, reboot or power command** (a test searches the source for them); after `teardown` it erases the disk key,
+  confirms and exits, and the host agent removes the rental;
+- it opens no listening socket except the renter's optional metrics on `127.0.0.1`;
+- it erases only a data disk that it set up itself (`DataDisk.opened`). In a container that is never the case: the host agent creates and
+  erases that volume.
 
-An earlier draft ran the agent as a dedicated user with `sudo` for the disk commands. That did not work together with the
-systemd sandboxing it relied on (`NoNewPrivileges` blocks `sudo`; `ProtectSystem` puts `mount` in a private namespace the tenant
-never sees), so the unit now runs as root with `ProtectHome=read-only` only.
+The systemd unit in the VM images uses no sandboxing such as `ProtectSystem`, `ProtectHome` or `PrivateTmp`. Those options give the agent
+its own view of the mounts, and the renter would not see `/data`. An earlier draft with a separate user and `sudo` failed for a similar
+reason: `NoNewPrivileges` blocks `sudo`.

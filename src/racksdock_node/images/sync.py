@@ -1,4 +1,4 @@
-"""Catalog sync for hosts (docs/01 §6): the platform publishes a release as a directory
+"""Catalog sync for hosts: the platform publishes a release as a directory
 `<catalog_url>/{manifest.signed.json, catalog.pub, <os>_<release>.qcow2, <os>_<release>.container.tar}`; a host downloads the
 signed manifest, verifies the signature against its pinned catalog public key (pinned on first contact), fetches the images of the
 kinds it runs that it does not have yet (hash-checked, `docker load` for container archives, image id checked) and keeps the

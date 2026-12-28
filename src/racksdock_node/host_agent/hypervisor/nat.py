@@ -1,4 +1,4 @@
-"""Port forwarding for rentals on single-IP hosts (docs/01 §7 NAT mode). The host owns the public address; a rental sits on a
+"""Port forwarding for rentals on single-IP hosts (NAT mode). The host owns the public address; a rental sits on a
 private bridge (libvirt NAT network for VMs, docker0 for containers). Two exposure policies:
 
   all  (default)  the whole public IP is the tenant's: every TCP port except the host's reserved ones (its own sshd) and every

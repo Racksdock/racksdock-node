@@ -1,4 +1,5 @@
-"""Signed, append-only action log (docs/05 §3.3). Each entry is a SignedEnvelope streamed to the platform as a log event."""
+"""Signed, append-only action log in a local file. Each entry is a SignedEnvelope that names the hash of the one before it; the log
+is not sent to the platform."""
 from __future__ import annotations
 
 from pathlib import Path

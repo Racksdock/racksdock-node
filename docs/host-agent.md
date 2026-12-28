@@ -1,99 +1,144 @@
 # host-agent (`racksdock_node.host_agent`)
 
-Runs on the miner's bare-metal HGX B300 server as part of the turnkey host image (docs/01 §2, §5). Treated as untrusted by validators: everything it reports is cross-checked from inside the VM.
+Runs on the miner's 8× B300 server as the systemd service `racksdock-host-agent`. `host-image/scripts/setup-host.sh` installs it on an
+existing Ubuntu server. Validators and the platform treat it as untrusted: what decides about a node is checked from inside the rental.
 
-Responsibilities
-- Dial out to the marketplace over mTLS WebSocket (`RACKSDOCK_PLATFORM_WS`), authenticate with the host's ed25519 key, receive `HostCommand`s and send signed `HostEvent`s.
-- `launch`: build the cloud-init NoCloud seed (user-data from the request, vendor-data with instance metadata), create a qcow2 overlay on the signed catalog image, generate the libvirt domain (OVMF, 1 GB hugepages, NUMA-pinned vCPUs, all GPU + NVSwitch + data-NVMe + NIC-VF PCI functions as `hostdev`, vsock), start it, then relay the node-agent's evidence and status.
-- `challenge`: relay a validator's signed challenge to the node-agent over vsock and return the signed response.
-- `teardown`: ask the node-agent to erase its disk key, destroy the VM, reset GPUs/NVSwitches (FLR), `nvme sanitize` the data NVMe, delete the overlay.
-- `restart`, `gpu_reset`, `announce_maintenance`, `bootstrap_identity` (boots a verify VM to collect the eight GPU identities and writes a registration draft for the miner neuron).
-- Heartbeats, host inventory for cross-checks, a signed action log streamed to the platform.
+What it does
 
-Modes: `RACKSDOCK_HOST_AGENT_MODE=real` (libvirt/QEMU), `docker` (container tier), `dual` (both) or `static` (the machine itself; lab workflow tests only).
+- Connects out to the platform over a WebSocket (`RACKSDOCK_PLATFORM_WS`). With a `wss://` address the connection is encrypted with TLS
+  and the platform's certificate is checked. The host has no client certificate: it proves who it is by signing every message it sends
+  with its own Ed25519 key (`<state_dir>/host.seed`). Commands come back over the same connection, so the server needs no open port for
+  control.
+- `launch`, for a VM: writes the cloud-init seed (the renter's user-data, plus instance metadata as vendor-data), creates a qcow2
+  overlay on the signed catalog image, writes the libvirt domain and starts it. The domain has OVMF firmware, vCPUs pinned to host CPUs,
+  1 GiB hugepages when they are configured, a vsock device, and the GPUs, NVSwitches, data NVMe drives and NIC function from
+  `resources.json` as passed-through PCI devices. For a container see [Container tier](#container-tier-racksdock_host_agent_modedocker).
+- After the start it passes the node agent's evidence and status on to the platform. A rental that is not active after 15 minutes is
+  removed.
+- `challenge`: checks the signature of a challenge, passes it to the node agent (vsock for a VM, TCP for a container) and returns the
+  signed answer.
+- `teardown`: asks the node agent to erase its disk key and waits up to 60 seconds for the answer. Then, with or without an answer, it
+  removes the VM or container with its disks, resets the GPUs and crypto-erases passed-through data NVMe drives.
+- `restart`, `gpu_reset` (only while nothing is rented) and `announce_maintenance`.
+- `bootstrap_identity`: starts a `verify` instance, reads the eight GPU identities from its evidence and writes the registration that
+  the miner signs.
+- Sends a heartbeat every 30 seconds, and an inventory of the server when it connects.
+- Keeps an action log: every command and every start and removal of a rental, each entry signed with the host key and linked to the one
+  before it. The log is the local file `<state_dir>/actions.log`; it is not sent to the platform.
 
-`host-image/` (repo root) holds the mkosi configuration and first-boot scripts for the host OS.
+`<state_dir>` is `/var/lib/racksdock-host-agent` unless `RACKSDOCK_STATE_DIR` says otherwise.
+
+Modes: `RACKSDOCK_HOST_AGENT_MODE=real` (VMs with libvirt/QEMU), `docker` (container tier), `dual` (both) or `static` (the machine
+itself; lab workflow tests only). `setup-host.sh` writes the mode that belongs to `DEPLOYMENT`.
 
 ## Networking modes (`RACKSDOCK_NET_MODE`)
 
-- `bridge` (default): the VM gets `RACKSDOCK_PUBLIC_IP` on `RACKSDOCK_NET_BRIDGE`; one public IP per node.
-- `nat`: the VM sits on the libvirt NAT network `RACKSDOCK_NAT_NETWORK` (default `default`) and the host forwards
-  `host:RACKSDOCK_NAT_SSH_PORT` (default 20022) to VM:22 with tagged iptables rules (`racksdock-nat-<instance>`), installed once the
-  guest has its DHCP lease and removed at teardown. `RACKSDOCK_PUBLIC_IP` is then the host address tenants connect to (auto-detected
-  from the default route when unset). For single-IP hosts and lab boxes.
-- A passed-through NIC VF (`nic_vf_pci` in resources.json) replaces both.
+`setup-host.sh` writes `nat` unless you set `NET_MODE`. The other network variables are read only when `RACKSDOCK_NET_MODE` is set;
+without it the agent uses `bridge` with its default values.
+
+- `nat`: for servers with one public IP address, and the mode to use. The VM sits on the libvirt network `RACKSDOCK_NAT_NETWORK`
+  (default `default`) and the host forwards ports to it. SSH is `RACKSDOCK_NAT_SSH_PORT` (default 20022) on the host.
+  `RACKSDOCK_PUBLIC_IP` is the address renters connect to (taken from the default route when unset). See [Ports](#ports).
+- `bridge`: the VM gets `RACKSDOCK_PUBLIC_IP` on the host bridge `RACKSDOCK_NET_BRIDGE` (default `br0`), as a /24 address. The agent has
+  no setting for a gateway, so the VM gets no default route.
+- A NIC function in `resources.json` (`nic_vf_pci`) replaces the virtual network card in both modes.
+
+Containers always use Docker's bridge and the port forwarding described under [Ports](#ports).
 
 ## Host preparation and resources
 
-`host-image/scripts/setup-host.sh` turns an existing Ubuntu 22.04/24.04 bare-metal server into a host without reimaging
-(packages, modules, libvirt network, driver unbinding, resource discovery, vfio binding, venv, env). `racksdock-discover-resources`
-writes `/etc/racksdock/resources.json` (`VmResources`): GPUs, `extra_pci` (other endpoint functions in a GPU's IOMMU group),
-NVSwitches, free non-root NVMe controllers (only with `--passthrough-nvme`: they are crypto-erased after every
-rental), CPU/memory budget, `data_disk_gb` (virtio data disk when no NVMe is passed through), `hugepage_kib` (0 = no hugepage
-backing), `pci_mmio64_mb` (OVMF 64-bit MMIO window; 8xB300 needs about 2 TB). `bind-vfio.sh` binds the GPUs plus their IOMMU-group
-companions and the listed NVMe/NIC functions.
+`host-image/scripts/setup-host.sh` prepares an existing Ubuntu 22.04/24.04 server without reinstalling it: packages, kernel modules,
+libvirt network, resource discovery, binding of the GPUs, the software in `/opt/racksdock/venv`, and `/etc/racksdock/host-agent.env`.
+`racksdock-discover-resources` writes `/etc/racksdock/resources.json`:
 
-At start in `real` mode the host-agent destroys stale `racksdock-*` VMs and tagged NAT rules (no VM may survive a host-agent
-restart; it would hold the GPUs) and logs `preflight:` problems (tools, OVMF, /dev/kvm, vhost_vsock, libvirt network, vfio binding,
-hugepages). Images are addressed by catalog version: `<image_dir>/<os>_<release>.qcow2`, verified against
-`manifest.signed.json` + `catalog.pub` in the same directory.
+| Field | Meaning |
+|---|---|
+| `gpu_pci`, `nvswitch_pci` | every NVIDIA GPU and NVSwitch |
+| `extra_pci` | other functions in a GPU's IOMMU group; VFIO needs the whole group |
+| `nvme_pci` | free NVMe drives that are not the root disk, only with `PASSTHROUGH_NVME=1`: they are crypto-erased after every rental |
+| `vcpus`, `memory_gb` | what the rental gets: all of the server minus the reserve (8 CPUs and 64 GB by default) |
+| `data_disk_gb` | size of the data disk when no NVMe drive is passed through |
+| `hugepage_kib` | `1048576` for 1 GiB hugepages, `0` for none; set `HUGEPAGES_GB` to reserve them at boot |
+| `pci_mmio64_mb` | OVMF's 64-bit MMIO window; a VM with 8× B300 needs about 2 TB, so set `PCI_MMIO64_MB=2048000` |
+
+`bind-vfio.sh` binds these PCI functions to `vfio-pci` at boot (VM and dual tiers).
+
+At start the agent logs a `preflight:` line for everything that would make a launch fail: missing tools or firmware, `/dev/kvm`,
+vhost_vsock, the libvirt network, devices not bound to `vfio-pci`, too few hugepages; on container hosts Docker, the NVIDIA runtime and
+the signed manifest.
 
 ## Container tier (`RACKSDOCK_HOST_AGENT_MODE=docker`)
 
-Docs/01 §10. The rental is a root Docker container on the host's kernel: `--gpus all` (NVIDIA container toolkit), CPU and memory
-from `resources.json`, `--shm-size` for NCCL, sshd on the forwarded port (`-p <nat_ssh_port>:22`), nested Docker inside
-(privileged by default; `RACKSDOCK_DOCKER_PRIVILEGED=0` for a sysbox-style runtime), an encrypted data volume the host creates per
-rental (LUKS2 on a sparse file, key in `/run` for the rental's lifetime, erased at delete) mounted at `/data`, and the node-agent
-talking to the host over TCP at the docker bridge gateway instead of vsock. The container is pinned to its first `vcpus` host CPUs (`--cpuset-cpus`) so `nproc` inside reports the rented count; `free`
-still shows the host's memory (cgroup v2 enforces the `--memory` limit, but /proc/meminfo is not virtualized without lxcfs).
-The container's PID 1 is `racksdock-container-init`,
-which applies the tenant's cloud-config subset (users, keys, write_files, runcmd), starts sshd, dockerd, DCGM (verify image) and
-the launch configuration, then supervises the node-agent. Images are docker images `racksdock/<os>:<release>` pinned by image id in
-the signed manifest (`racksdock-images manifest build --containers`). `restart` = `docker restart`, `teardown` = container removal
-plus volume erase; stale `racksdock-*` containers are removed at host-agent start. Set up a host with
-`DEPLOYMENT=container bash host-image/scripts/setup-host.sh`; no VFIO, libvirt or hugepages are involved.
+The rental is a root Docker container on the host's kernel. Set it up with `DEPLOYMENT=container`; VFIO, libvirt and hugepages are not
+used.
+
+- It gets all GPUs (`--gpus all`, NVIDIA container toolkit), the CPUs and memory from `resources.json`, 64 GB of `/dev/shm`, SSH on
+  `RACKSDOCK_NAT_SSH_PORT` and its own Docker inside.
+- It runs with `--privileged`. `RACKSDOCK_DOCKER_PRIVILEGED=0` starts it with the `SYS_ADMIN` capability and without an AppArmor profile
+  instead.
+- It is pinned to the first `vcpus` CPUs of the host, so `nproc` inside shows the rented number. `free` shows the memory of the host;
+  the limit is still enforced.
+- `/data` is an encrypted volume that the **host agent** creates for each rental (LUKS2 on a file). The key is in `/run` while the rental
+  lasts. At teardown the host agent erases the LUKS header, deletes the file and overwrites the key.
+- The node agent talks to the host over TCP on the Docker bridge instead of vsock.
+- PID 1 is `racksdock-container-init`. It applies the renter's cloud-config (users, keys, `write_files`, `runcmd`), starts sshd, Docker,
+  DCGM (`verify` image) and the launch configuration, and keeps the node agent running.
+- Images are Docker images named `racksdock/<os>:<release>` and are checked against the signed manifest before every start.
+
+`restart` is `docker restart`.
 
 ## Dual mode (`RACKSDOCK_HOST_AGENT_MODE=dual`)
 
-Docs/01 §10.1. One bare-metal host offers both tiers; the platform sends the customer's pick in `LaunchCommand.deployment`
-(`vm` by default). `DualBackend` wraps `LibvirtBackend` and `DockerBackend`: before a launch it reads which driver the GPUs are on
-(`vfio-pci` = VM mode, `nvidia` = container mode) and, only when the pick differs, runs `bind-host-driver.sh` (unbind from
-vfio-pci with `driver_override=nvidia`, load the blacklisted `nvidia` module, bind, wait for `nvidia-smi` to see every GPU) or
-`bind-vfio.sh`; the last mode stays while idle. `nvidia-persistenced` is masked on dual hosts (setup-host.sh) and stopped by
-`bind-host-driver.sh`: udev starts it on every driver bind, it pins the devices (blocking the hand-back to VFIO) and when it
-crash-loops its socket flaps, which makes the NVIDIA container runtime fail container starts (`failed to fulfil mount request:
-/run/nvidia-persistenced/socket`). The docker backend retries a container start once on `OCI runtime create failed`. The 1 GiB hugepage pool reserved at boot for VMs is released
-(`nr_hugepages=0`, the reservation remembered in `<state_dir>/hugepages_reserved`) when switching to container mode and re-reserved
-before the next VM (drop caches + `compact_memory`, up to 15 attempts; if fewer pages come back than the VM needs, that VM is
-launched with `hugepage_kib=0`). The agent link listens on vsock (VMs) and TCP at the docker bridge gateway (containers) at the
-same port. Docker rentals on a dual node use an encrypted volume on the OS disk sized by `RACKSDOCK_DOCKER_DATA_GB`
-(default: `data_disk_gb`, else 200 GiB); the passthrough NVMe drives stay for VMs. Set up with
-`DEPLOYMENT=dual bash host-image/scripts/setup-host.sh` (installs both package sets, the NVIDIA open driver of the container
-tier's reference hosts, both bind scripts); a node already in VM mode switches by installing the driver + container toolkit,
-building the container images (`dev/vmtest/build-container-images.sh verify ubuntu24.04`, which also lists the VM images in one
-manifest), setting `RACKSDOCK_HOST_AGENT_MODE=dual`, restarting the host-agent and re-registering with
-`racksdock-miner bootstrap --reuse-identity`.
+One bare-metal server offers both tiers and the renter picks one at launch. Set it up with `DEPLOYMENT=dual`, which installs the packages
+of both tiers, the NVIDIA open driver (`HOST_DRIVER`, default 580) and both bind scripts.
+
+- Before a launch the agent looks at the driver the GPUs are on (`vfio-pci` for VMs, `nvidia` for containers). Only if the renter picked
+  the other tier does it run `bind-vfio.sh` or `bind-host-driver.sh`. While idle, the GPUs stay where they were.
+- `nvidia-persistenced` is masked on dual hosts. It keeps the GPUs open, which blocks the way back to `vfio-pci`, and a restart of it can
+  make container starts fail.
+- A container start that fails with a container runtime error is tried once more.
+- Hugepages reserved for VMs are released for a container. The agent reserves them again in the background when the container is removed,
+  and checks them before the next VM: up to 3 attempts, freeing caches and compacting memory in between. If too few come back, that VM
+  runs on ordinary pages.
+- The agent listens for the node agent on vsock (VMs) and on TCP at the Docker bridge (containers), on the same port number.
+- The data volume of a container is on the host's disk. Its size is `RACKSDOCK_DOCKER_DATA_GB`, else `data_disk_gb`, else 200 GiB.
+  Passed-through NVMe drives are for VMs only.
+
+To change a VM node into a dual node, run `setup-host.sh` again with the same inputs and `DEPLOYMENT=dual` while nothing is rented,
+restart the host agent and register the new tier with `racksdock-miner bootstrap --host-pubkey <host key> --reuse-identity`.
 
 ## Catalog sync
 
-`RACKSDOCK_CATALOG_URL` (default `http://<platform>/catalog/current`, derived from `RACKSDOCK_PLATFORM_WS`; empty disables) is
-synced at start and every `RACKSDOCK_CATALOG_SYNC_S` (600 s) by `racksdock_node.images.sync`: the signed manifest is verified
-against the key pinned in `/etc/racksdock/catalog.pub` (written on first contact), missing images of the node's kinds are
-downloaded and hash-checked (container archives are `docker load`ed and their ids checked), then `manifest.signed.json` and
-`catalog.pub` are written into the image dir. Docker storage drivers assign different ids to the same archive (containerd
-snapshotter: manifest digest; classic overlay2: config digest), so the id a hash-verified archive gets on this host is recorded
-in `<version>.container.loaded` and accepted next to the catalog's id. The present images (`<version>:<kind>`) travel in hello
-and heartbeat, and the marketplace only offers those. Manual: `racksdock-images fetch <url> --dest /var/lib/racksdock/images --kinds vm,container`,
-`racksdock-images present`.
+The host downloads its images by itself; you build none. `RACKSDOCK_CATALOG_URL` is the address of the catalog. By default it is
+`/catalog/current` on the platform's host, over `https` when the platform address is `wss://`. An empty value turns the sync off. It runs
+at start and every `RACKSDOCK_CATALOG_SYNC_S` seconds (default 600):
 
-## Ports (NAT mode)
+1. Download the signed manifest and check its signature against the key in `/etc/racksdock/catalog.pub`. That file is written at the first
+   contact. A different key later is refused.
+2. Download the missing images for the tiers of this node and check their hashes. Container archives are loaded with `docker load`.
+3. Write `manifest.signed.json` and `catalog.pub` into the image directory (`/var/lib/racksdock/images`).
 
-`RACKSDOCK_NAT_EXPOSE=all` (default): the whole public IP is the tenant's. `hypervisor/nat.py` installs, per rental and tagged
-`racksdock-nat-<instance_id>`, a TCP catch-all DNAT to the rental for every port except `RACKSDOCK_NAT_RESERVED_PORTS` (default
-`22`, the host's sshd) and the advertised ssh port, a UDP catch-all, the matching OUTPUT rule for host-local clients, a FORWARD
-accept, and the specific ssh forward `<public_ip>:<nat_ssh_port> -> rental:22` on top. VMs get the rules once their DHCP lease is
-known; containers get them right after `docker run` on their bridge address (Docker's own `-p` publishes ssh). `=ssh` keeps only the
-ssh forward. Rules are removed at teardown and at host-agent start for rentals the agent has no record of.
+The manifest names the file of each VM image; the name can carry an older release than the version it belongs to. Docker can give a
+verified archive another image id than the build machine did. The id on this host is then written to `<version>.container.loaded` and
+accepted too.
+
+The agent reports the images it has, and the platform offers only those. By hand:
+
+```
+/opt/racksdock/venv/bin/racksdock-images present
+/opt/racksdock/venv/bin/racksdock-images fetch <catalog url> --dest /var/lib/racksdock/images --kinds vm,container
+```
+
+## Ports
+
+This is for `nat` mode and for containers. `RACKSDOCK_NAT_EXPOSE=all` (default) gives the renter the whole public IP address:
+
+- `<public ip>:<RACKSDOCK_NAT_SSH_PORT>` goes to port 22 of the rental.
+- Every other TCP port goes to the same port of the rental, except `RACKSDOCK_NAT_RESERVED_PORTS` (default `22`, the host's own sshd).
+- Every UDP port goes to the same port of the rental.
+
+`RACKSDOCK_NAT_EXPOSE=ssh` forwards only SSH. The iptables rules carry the comment `racksdock-nat-<instance id>`. A VM gets them once it
+has its address, a container right after its start. They are removed at teardown.
 
 ## Maintenance
 
@@ -111,7 +156,7 @@ Maintenance that ends on or after 4 January 2027 has limits: at most 4 hours at 
 
 ## Restarts
 
-The running rental is recorded in `<state_dir>/current.json` (handle + launch command) and re-adopted at start when it is still
-running (`virsh domstate` / `docker inspect`); `cleanup_stale(keep=...)` then leaves that domain or container, its NAT rules and
-its files alone and destroys only `racksdock-*` leftovers the agent has no record of. Upgrading or restarting the host-agent under a
-tenant is therefore safe; a rental that was still booting gets a fresh boot watchdog.
+You can restart or upgrade the host agent while the server is rented. The running rental is recorded in `<state_dir>/current.json`. At
+start the agent takes it over again if it is still running, and leaves its files alone. A rental that was still booting gets a new
+15-minute limit. Every other `racksdock-*` VM or container, with its files and forwarding rules, is a leftover without a record and is
+removed, because it would hold the GPUs for nobody.

@@ -1,4 +1,4 @@
-# Container-tier catalog image (docs/01 §10). Built by container-image/build.sh:
+# Container-tier catalog image. Built by container-image/build.sh:
 #   tenant image:   BASE=ubuntu:24.04                      OS=ubuntu24.04   (sshd, nested Docker, GPU via the host's container toolkit)
 #   verify image:   BASE=nvidia/cuda:13.0.1-devel-ubuntu24.04  OS=verify   (+ DCGM, fio, iperf3, sysbench, memtester, nccl-tests, nvbandwidth)
 # The NVIDIA driver is never inside the image: the host's nvidia-container-toolkit injects libcuda/nvidia-smi at `docker run --gpus all`.

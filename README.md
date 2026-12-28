@@ -29,12 +29,12 @@ A RacksDock node is one physical 8× NVIDIA B300 server operated by a miner. Rac
 
 | Component | Where it runs | What it does |
 |---|---|---|
-| **Host agent** (`racksdock-host-agent`) | On the server, as a systemd service | Connects out to the platform, starts and removes rentals, relays attestation challenges, cleans up between tenants, keeps a signed action log |
-| **Node agent** (`racksdock-node-agent`) | Inside every rental | Creates the SSH host key, binds it into the NVIDIA GPU attestation, reports status, answers a fixed set of health challenges, erases the data-disk key at teardown |
+| **Host agent** (`racksdock-host-agent`) | On the server, as a systemd service | Connects out to the platform, starts and removes rentals, relays attestation challenges, cleans up between tenants, keeps a signed action log on the server |
+| **Node agent** (`racksdock-node-agent`) | Inside every rental | Creates the SSH host key, binds it into the NVIDIA GPU attestation, reports status, answers a fixed set of health challenges, erases the key of a VM's data disk at teardown |
 | **Image tooling** (`racksdock-images`) | On build hosts and nodes | Builds, signs, verifies and syncs the catalog of rental images |
-| **Host setup** (`host-image/`) | On the server, once | Turns an Ubuntu server into a node, or builds a turnkey host image |
+| **Host setup** (`host-image/`) | On the server, once | Turns an Ubuntu server into a node |
 
-The server accepts no inbound control connection. The host agent dials out to the platform over a WebSocket and authenticates with the host's own Ed25519 key. Validators and the platform treat it as untrusted: everything it reports is checked again from inside the rental.
+The server accepts no inbound control connection. The host agent dials out to the platform over an encrypted WebSocket and signs every message with the host's own Ed25519 key. Validators and the platform treat it as untrusted: what decides about a node is checked from inside the rental.
 
 RacksDock is a Bittensor subnet. The protocol, the verifier and the miner and validator commands are in [racksdock-subnet](https://github.com/Racksdock/racksdock-subnet).
 
@@ -52,8 +52,8 @@ A node offers one of three tiers. You choose it with `DEPLOYMENT` when you set u
 
 - **GPUs:** 8× NVIDIA B300 in one server. The exact SKU and performance requirements are in the [subnet README](https://github.com/Racksdock/racksdock-subnet#hardware-requirements).
 - **Operating system:** Ubuntu 22.04 or 24.04, with root access.
-- **Network:** a public IP address on which all inbound ports reach the server. Rentals use TCP 20022 for SSH by default. Every other port, except the host's own SSH port 22, is forwarded to the renter.
-- **Outbound access:** HTTPS to the platform.
+- **Network:** a public IP address on which all inbound ports reach the server. Rentals use TCP 20022 for SSH by default. Every other port, except the host's own SSH port (TCP 22), is forwarded to the renter.
+- **Outbound access:** HTTPS to the platform. The setup also downloads packages from Ubuntu, NVIDIA, GitHub and PyPI.
 
 ## Quick start
 
@@ -76,7 +76,14 @@ Host key: <key>
 
 Then register the node with that key, as described in the [miner guide](https://github.com/Racksdock/racksdock-subnet/blob/main/docs/miner.md). The host agent downloads the signed image catalog from the platform by itself, so you build no images.
 
-For `vm` and `dual`, reboot once after the script so that IOMMU and hugepages take effect. All inputs of the script, such as `REGION`, `NET_MODE`, `PUBLIC_IP` and `PASSTHROUGH_NVME`, are listed at the top of [`setup-host.sh`](host-image/scripts/setup-host.sh).
+For `vm` and `dual`:
+
+- Turn on virtualization and IOMMU in the BIOS first. The script stops and says what to add if they are off.
+- Add `PCI_MMIO64_MB=2048000`. A VM needs this larger address window for eight B300 GPUs.
+- Add `HUGEPAGES_GB=<memory of the VM + 1>` to reserve 1 GiB hugepages (recommended).
+- Reboot once after the script.
+
+All inputs of the script, such as `REGION`, `NET_MODE`, `PUBLIC_IP` and `PASSTHROUGH_NVME`, are listed at the top of [`setup-host.sh`](host-image/scripts/setup-host.sh).
 
 ## Operating a node
 
@@ -87,7 +94,7 @@ For `vm` and `dual`, reboot once after the script so that IOMMU and hugepages ta
 | Settings | `/etc/racksdock/host-agent.env` |
 | Discovered hardware | `/etc/racksdock/resources.json` |
 | Print the host key again | `set -a; . /etc/racksdock/host-agent.env; set +a; racksdock-host-agent --show-key` |
-| Images present on the node | `racksdock-images present` |
+| Images present on the node | `/opt/racksdock/venv/bin/racksdock-images present` |
 
 Restarting or upgrading the host agent under a running rental is safe: the rental is recorded on disk and adopted again at start.
 
@@ -95,15 +102,15 @@ Restarting or upgrading the host agent under a running rental is safe: the renta
 
 1. **Launch.** The platform sends a launch command. The host agent starts the VM or container from a catalog image and passes in the renter's SSH keys and launch configuration.
 2. **Boot evidence.** The node agent inside creates the SSH host key and collects NVIDIA GPU attestation evidence for a nonce that binds the renter's nonce, the host key and the hash of the user data. The platform verifies this evidence before the instance is reported as active.
-3. **Challenges.** While the rental runs, the host agent relays signed challenges to the node agent: fresh attestation and a fixed health allowlist. Nothing about the renter's workload is reported.
-4. **Teardown.** The node agent erases the data-disk key. The host agent removes the VM or container, resets the GPUs and deletes the rental's disk.
+3. **Challenges.** While the rental runs, the host agent relays signed challenges to the node agent: fresh attestation and a [fixed health report](docs/node-agent.md#the-health-report) with error counters, versions, uptime and the status of the launch configuration. GPU utilization, memory use and processes are not in it.
+4. **Teardown.** The key of the data volume is erased, by the node agent in a VM and by the host agent for a container. The host agent removes the VM or container with its disks and resets the GPUs.
 
 ## Safety properties
 
 - **Signed images only.** An image is used only when it matches the catalog manifest signed with the catalog key.
-- **No leftovers.** At start the host agent removes every `racksdock-*` VM, container and forwarding rule that it has no record of.
+- **No leftovers.** At start the host agent removes every `racksdock-*` VM and container, and every forwarding rule, that it has no record of.
 - **No power control inside a rental.** The node agent has no shutdown, reboot or power command, and a test checks the source for them.
-- **Data erased between tenants.** The data volume is encrypted and its key is destroyed at teardown.
+- **Data erased between tenants.** The data volume is encrypted with a new key for every rental, and the key is destroyed at teardown.
 
 > [!WARNING]
 > With `PASSTHROUGH_NVME=1`, free non-root NVMe drives are passed to the VM and crypto-erased after every rental. Do not enable it on a server whose extra drives hold data you need.
@@ -115,7 +122,7 @@ src/racksdock_node/
   host_agent/    platform link, VM and container backends, NAT port forwarding, recovery, signed action log, identity bootstrap
   node_agent/    SSH host key, nonce-bound attestation, status, health allowlist, data-disk key erase, container init
   images/        catalog manifest tooling and catalog sync
-host-image/      setup-host.sh for an existing Ubuntu server; mkosi configuration and first-boot scripts for the turnkey host image
+host-image/      setup-host.sh for an existing Ubuntu server; an mkosi configuration to start a host image from
 image-build/     VM image build script, package lists and the tools placed inside every image
 container-image/ container image build (Dockerfile and build script)
 tests/           one directory per subpackage
@@ -148,10 +155,10 @@ Image builds need a Linux build host and are not part of CI. See [docs/images.md
 | Guide | Covers |
 |---|---|
 | [docs/host-agent.md](docs/host-agent.md) | Modes, networking, ports, container and dual tiers, catalog sync, maintenance, restarts |
-| [docs/node-agent.md](docs/node-agent.md) | What the node agent does, in order |
+| [docs/node-agent.md](docs/node-agent.md) | What the node agent does, in order, and the health report |
 | [docs/node-agent-privileges.md](docs/node-agent-privileges.md) | Why the node agent runs as root and what limits it |
 | [docs/images.md](docs/images.md) | Building, signing and publishing catalog images |
-| [host-image/README.md](host-image/README.md) | The turnkey host image |
+| [host-image/README.md](host-image/README.md) | Host setup, and the host image configuration |
 | [CHANGELOG.md](CHANGELOG.md) | What changed, and what providers have to do |
 
 ## Contributing

@@ -1,4 +1,4 @@
-"""Dual-mode node (docs/01 §10): one bare-metal server that delivers either tier. The GPUs are bound to vfio-pci for a VM rental
+"""Dual-mode node: one bare-metal server that delivers either tier. The GPUs are bound to vfio-pci for a VM rental
 and to the host NVIDIA driver for a container rental; this backend rebinds them when a launch asks for the other mode and keeps
 the last mode while idle, so consecutive rentals of the same mode pay nothing extra. Everything else is delegated to the two
 single-mode backends."""

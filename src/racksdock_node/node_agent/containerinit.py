@@ -36,7 +36,7 @@ def plan_cloud_config(cfg: dict, operator_keys: list[str] | None = None) -> list
             actions.append(("keys", u["name"], k))
     for k in cfg.get("ssh_authorized_keys") or []:
         actions.append(("keys", "ubuntu", k))
-    # root login with the same keys: the container tier promises root access (docs/01 §10)
+    # root login with the same keys: the container tier promises root access
     tenant_keys = [a[2] for a in actions if a[0] == "keys"]
     for k in tenant_keys:
         actions.append(("keys", "root", k))

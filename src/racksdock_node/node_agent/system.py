@@ -67,7 +67,7 @@ def launch_status(cfg) -> str | None:
 
 
 class DataDisk:
-    """LUKS2 data disk keyed by a random key held only in memory (docs/05 §3.2)."""
+    """LUKS2 data disk keyed by a random key held only in memory."""
 
     def __init__(self, cfg):
         self.cfg = cfg

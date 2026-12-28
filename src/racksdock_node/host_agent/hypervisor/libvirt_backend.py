@@ -1,6 +1,6 @@
 """Real backend: QEMU/KVM through virsh. Uses subprocess so no python-libvirt binding is required.
 
-Networking modes (docs/01 §4):
+Networking modes:
   bridge  the VM gets `public_ip` on a host bridge (one public IP per node); cloud-init network-config sets the address.
   nat     the VM sits on a libvirt NAT network and the host forwards host:`nat_ssh_port` -> VM:22 with iptables (single-IP
           hosts, lab boxes). Tenants and validators connect to the host address; everything else (attestation, host key pinning,
@@ -208,7 +208,7 @@ class LibvirtBackend:
         return (cp.stdout.split() or ["127.0.0.1"])[0]
 
     def _verify_image(self, spec: VmSpec) -> None:
-        """Refuse images that are not in the signed catalog manifest (docs/01 §6.2). Manifest and key live next to the images."""
+        """Refuse images that are not in the signed catalog manifest. Manifest and key live next to the images."""
         from racksdock_subnet.core.manifest import load_signed_manifest, verify_image_file
 
         if not spec.image_path.exists():

@@ -1,4 +1,4 @@
-"""Health allowlist (docs/03 §7). This module is the complete list of what leaves the VM towards validators."""
+"""Health allowlist. This module is the complete list of what leaves the VM towards validators."""
 from __future__ import annotations
 
 import re
@@ -66,7 +66,7 @@ def _nvml_counters() -> list[GpuCounters]:
 
 
 def microbench() -> MicroBench:
-    """2-second memory copy + 1-second CPU loop. Coarse, but enough to notice a starved VM."""
+    """1-second memory copy + half-second CPU loop. Coarse, but enough to notice a starved VM."""
     size = 64 * 1024 * 1024
     src = bytearray(size)
     dst = bytearray(size)

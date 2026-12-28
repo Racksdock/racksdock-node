@@ -27,6 +27,9 @@
 #   HUGEPAGES_GB   reserve this many 1 GiB pages at boot (adds default_hugepagesz=1G hugepagesz=1G hugepages=N iommu=pt to GRUB,
 #                  needs a reboot; implies HUGEPAGE_KIB=1048576). Recommended: the VM's memory_gb + 1. Without hugepages, GPU DMA
 #                  into guest memory goes through 4 KiB IOMMU mappings, which is many times slower.
+#   PCI_MMIO64_MB  OVMF's 64-bit MMIO window for a VM (8x B300: 2048000); default 0 = OVMF's own size
+#   HOST_DRIVER    major version of the NVIDIA driver that DEPLOYMENT=dual installs for containers (default 580)
+#   GPU_MEMORY_MIB memory of one GPU, written to gpu-facts.json only when no NVIDIA driver is loaded to ask (default 0)
 #   PYTHON         interpreter >= 3.11 for the racksdock venv (default: python3.11 or python3; deadsnakes is added on 22.04)
 set -euo pipefail
 trap 'echo "setup-host.sh: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -235,7 +238,7 @@ fi
 systemctl daemon-reload
 cat /etc/racksdock/host-agent.env
 echo
-# the host-agent fetches the platform's signed image catalog by itself (docs/01 §6.1): no image build on the host
+# the host-agent fetches the platform's signed image catalog by itself: no image build on the host
 if [ "$DEPLOYMENT" = container ]; then
   systemctl enable --now racksdock-host-agent >/dev/null 2>&1 || true
   echo "Host ready: racksdock-host-agent is running and syncing the image catalog from $PLATFORM_URL (journalctl -fu racksdock-host-agent)."

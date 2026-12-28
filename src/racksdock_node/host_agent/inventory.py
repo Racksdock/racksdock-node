@@ -1,4 +1,4 @@
-"""Host inventory for cross-checks only (docs/01 §2). Never used as verification evidence."""
+"""Host inventory for cross-checks only. Never used as verification evidence."""
 from __future__ import annotations
 
 import json

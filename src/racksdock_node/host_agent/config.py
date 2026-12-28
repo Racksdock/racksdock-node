@@ -47,7 +47,7 @@ class HostAgentConfig:
     agent_port: int = VSOCK_PORT
     agent_transport: str = "vsock"  # vsock | tcp
     agent_bind_host: str = "127.0.0.1"  # tcp transport: docker mode binds the docker bridge gateway so the container can reach it
-    # docker mode (container tier, docs/01 §10)
+    # docker mode (container tier)
     docker_data_dir: Path = Path("/var/lib/racksdock/containers")
     docker_image_repo: str = "racksdock"
     docker_privileged: bool = True  # nested Docker + GPU reset need it; sysbox is the non-privileged alternative

@@ -1,4 +1,4 @@
-"""libvirt domain XML for the whole-node VM (docs/01 §4). Pure function, unit-tested without libvirt."""
+"""libvirt domain XML for the whole-node VM. Pure function, unit-tested without libvirt."""
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET

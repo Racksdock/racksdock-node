@@ -261,7 +261,7 @@ class HostAgent:
                 if self.current.instance_id == lc.instance_id:
                     await self.platform.send(HostEvent(kind="ack", command_id=cmd.command_id, instance_id=lc.instance_id, payload={"already": True}))
                     return
-                # a canary or stale VM is in the way: tear it down first (docs/02 §10)
+                # a canary or stale VM is in the way: tear it down first
                 await self._teardown_current(reason="preempted by launch")
             await self._status(lc.instance_id, InstanceStatus.pending_provider, "launching VM")
             meta = Metadata(instance_id=lc.instance_id, node_id=self.node_id, tenant_nonce=lc.tenant_nonce, mode=lc.mode.value,
