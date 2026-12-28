@@ -17,9 +17,11 @@
 #                  customer picks at launch; the host-agent rebinds the GPUs between VFIO and the NVIDIA driver) | container (Docker tier: a root container with
 #                  all GPUs via the NVIDIA container toolkit, nested Docker, host-managed encrypted /data; works on any machine with
 #                  the NVIDIA driver, e.g. cloud VMs without nested virtualization; validators score it at half)
-#   NET_MODE       nat | bridge (default nat: single-IP hosts; VMs are reached at host:NAT_SSH_PORT)
+#   NET_MODE       nat | bridge (default nat: single-IP hosts; VMs are reached at host:NAT_SSH_PORT). bridge is for DEPLOYMENT=vm:
+#                  the VM gets PUBLIC_IP as its own address, so give a second address and not the one of this server
 #   NAT_SSH_PORT   default 20022      PUBLIC_IP   address tenants connect to (default: auto from the default route)
-#   BRIDGE         bridge name for NET_MODE=bridge (default br0)
+#   BRIDGE         bridge name for NET_MODE=bridge (default br0); the bridge must exist already
+#   NET_GATEWAY / NET_PREFIX   for NET_MODE=bridge: gateway and prefix length of the VM's address (default: those of the bridge)
 #   RESERVE_CPUS / RESERVE_MEM_GB   kept for the host (default 8 / 64)
 #   DATA_DISK_GB   virtio data disk for the VM (default: auto, 500 GB when space allows); PASSTHROUGH_NVME=1 passes free
 #                  non-root NVMe controllers through instead (they are CRYPTO-ERASED after every rental!)
@@ -27,7 +29,7 @@
 #   HUGEPAGES_GB   reserve this many 1 GiB pages at boot (adds default_hugepagesz=1G hugepagesz=1G hugepages=N iommu=pt to GRUB,
 #                  needs a reboot; implies HUGEPAGE_KIB=1048576). Recommended: the VM's memory_gb + 1. Without hugepages, GPU DMA
 #                  into guest memory goes through 4 KiB IOMMU mappings, which is many times slower.
-#   PCI_MMIO64_MB  OVMF's 64-bit MMIO window for a VM (8x B300: 2048000); default 0 = OVMF's own size
+#   PCI_MMIO64_MB  address window for the GPUs in a VM; calculated from the GPUs of this server, so normally leave it out
 #   HOST_DRIVER    major version of the NVIDIA driver that DEPLOYMENT=dual installs for containers (default 580)
 #   GPU_MEMORY_MIB memory of one GPU, written to gpu-facts.json only when no NVIDIA driver is loaded to ask (default 0)
 #   PYTHON         interpreter >= 3.11 for the racksdock venv (default: python3.11 or python3; deadsnakes is added on 22.04)
@@ -49,6 +51,14 @@ fi
 if [ -z "$MINER_HOTKEY" ]; then
   echo "MINER_HOTKEY is required: the ss58 hotkey registered on the subnet that will own this node" >&2
   exit 1
+fi
+if [ "$NET_MODE" = bridge ]; then  # the VM has an address of its own: check before anything is installed
+  [ "$DEPLOYMENT" = vm ] || { echo "NET_MODE=bridge works with DEPLOYMENT=vm only: containers use the address of this server. Use NET_MODE=nat" >&2; exit 1; }
+  [ -n "${PUBLIC_IP:-}" ] || { echo "NET_MODE=bridge needs PUBLIC_IP: an address for the VM, not the one of this server" >&2; exit 1; }
+  if ip -o -4 addr show | awk '{split($4, a, "/"); print a[1]}' | grep -qxF "$PUBLIC_IP"; then
+    echo "PUBLIC_IP $PUBLIC_IP is the address of this server. With NET_MODE=bridge the VM needs another one; with one address use NET_MODE=nat" >&2; exit 1
+  fi
+  [ -d "/sys/class/net/${BRIDGE:-br0}/bridge" ] || { echo "${BRIDGE:-br0} is not a network bridge on this server: create it first, or set BRIDGE" >&2; exit 1; }
 fi
 export DEBIAN_FRONTEND=noninteractive
 step() { echo; echo "== $*"; }
@@ -224,6 +234,8 @@ RACKSDOCK_VM_DIR=/var/lib/racksdock/vms
 RACKSDOCK_RESOURCES_JSON=/etc/racksdock/resources.json
 RACKSDOCK_NET_MODE=$NET_MODE
 RACKSDOCK_NET_BRIDGE=${BRIDGE:-br0}
+RACKSDOCK_NET_GATEWAY=${NET_GATEWAY:-}
+RACKSDOCK_NET_PREFIX=${NET_PREFIX:-}
 RACKSDOCK_NAT_SSH_PORT=$NAT_SSH_PORT
 RACKSDOCK_PUBLIC_IP=$PUBLIC_IP
 RACKSDOCK_TRUST_MODE=prod

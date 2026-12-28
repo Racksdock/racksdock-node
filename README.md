@@ -79,7 +79,6 @@ Then register the node with that key, as described in the [miner guide](https://
 For `vm` and `dual`:
 
 - Turn on virtualization and IOMMU in the BIOS first. The script stops and says what to add if they are off.
-- Add `PCI_MMIO64_MB=2048000`. A VM needs this larger address window for eight B300 GPUs.
 - Add `HUGEPAGES_GB=<memory of the VM + 1>` to reserve 1 GiB hugepages (recommended).
 - Reboot once after the script.
 

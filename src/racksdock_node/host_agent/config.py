@@ -14,7 +14,8 @@ from racksdock_subnet.verifier.config import TrustConfig
 class NetworkConfig:
     """How the VM reaches the internet and how tenants reach its SSH port.
 
-    bridge: the VM gets `public_ip` on `bridge` (one public IP per node).
+    bridge: the VM gets `public_ip`, an address of its own, on `bridge`. `gateway` and `prefix` belong to that address; when unset
+            they are taken from the host's own network on the bridge.
     nat:    the VM sits on the libvirt NAT network `nat_network`; the host forwards host:`nat_ssh_port` to VM:22 (single-IP hosts,
             lab boxes). `public_ip` is then the host address tenants connect to (auto-detected from the default route when unset).
     """
@@ -22,6 +23,8 @@ class NetworkConfig:
     mode: str = "bridge"  # bridge | nat
     bridge: str = "br0"
     public_ip: str | None = None
+    gateway: str | None = None
+    prefix: int | None = None
     nat_network: str = "default"
     nat_ssh_port: int = 20022
     expose: str = "all"  # all: the whole public IP (every port except reserved_ports) is forwarded 1:1 to the rental | ssh: only nat_ssh_port
@@ -138,7 +141,8 @@ class HostAgentConfig:
             cfg.resources = VmResources.model_validate(json.loads(Path(rp).read_text()))
         if e("RACKSDOCK_NET_MODE"):
             cfg.network = NetworkConfig(mode=e("RACKSDOCK_NET_MODE", "bridge"), bridge=e("RACKSDOCK_NET_BRIDGE", "br0"),
-                                        public_ip=e("RACKSDOCK_PUBLIC_IP") or None, nat_network=e("RACKSDOCK_NAT_NETWORK", "default"),
+                                        public_ip=e("RACKSDOCK_PUBLIC_IP") or None, gateway=e("RACKSDOCK_NET_GATEWAY") or None,
+                                        prefix=int(e("RACKSDOCK_NET_PREFIX") or 0) or None, nat_network=e("RACKSDOCK_NAT_NETWORK", "default"),
                                         nat_ssh_port=int(e("RACKSDOCK_NAT_SSH_PORT", "20022")), sriov_vf_pci=e("RACKSDOCK_SRIOV_VF_PCI"),
                                         expose=e("RACKSDOCK_NAT_EXPOSE", "all"),
                                         reserved_ports=[int(p) for p in e("RACKSDOCK_NAT_RESERVED_PORTS", "22").split(",") if p.strip()])

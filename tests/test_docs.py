@@ -115,6 +115,8 @@ def test_facts():
     assert not re.search(r"^(User|DynamicUser|ProtectHome|ProtectSystem|PrivateTmp)=", unit, flags=re.M)
     assert "runs as root" in node and "**as root" in privileges and "unprivileged" not in node
     assert "mtls" not in host.lower()
+    for page in DOCS:
+        assert not re.search(r"PCI_MMIO64_MB=\d", _read(page)), f"{page.name}: the setup calculates this value, a fixed one is wrong for other GPUs"
     cfg, net = HostAgentConfig(), NetworkConfig()
     assert f"up to {HUGEPAGE_ATTEMPTS} attempts" in host
     assert f"heartbeat every {cfg.heartbeat_interval_s:.0f} seconds" in host

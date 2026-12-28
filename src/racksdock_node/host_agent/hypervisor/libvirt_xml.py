@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 
 from racksdock_subnet.core.schemas import VmResources
@@ -20,22 +21,51 @@ def parse_pci(addr: str) -> tuple[str, str, str, str]:
     return f"0x{dom}", f"0x{bus}", f"0x{slot}", f"0x{int(func, 16):x}"
 
 
-def numa_plan(vcpus: int, host_cores: list[list[int]] | None) -> list[tuple[int, int]]:
-    """Return [(vcpu, host_cpu)] pinning. host_cores: per-NUMA-node list of host CPU ids available to the VM."""
-    if not host_cores:
-        return []
-    flat: list[int] = []
-    # interleave nodes so each NUMA node gets an equal share of vcpus
-    per_node = [list(c) for c in host_cores]
-    while any(per_node) and len(flat) < vcpus:
-        for n in per_node:
-            if n and len(flat) < vcpus:
-                flat.append(n.pop(0))
-    return [(i, c) for i, c in enumerate(flat)]
+@dataclass(frozen=True)
+class NumaCell:
+    """One CPU socket (NUMA node) as the VM sees it, and the host node that really provides it."""
+
+    host_node: int
+    vcpus: range
+    host_cpus: list[int]
+    memory_gb: int
+
+    def pins(self) -> list[tuple[int, str]]:
+        """(vCPU, host CPUs it may run on): one host CPU each. vCPUs beyond the node's free CPUs share all of them."""
+        everything = ",".join(str(c) for c in self.host_cpus)
+        return [(v, str(self.host_cpus[i]) if i < len(self.host_cpus) else everything) for i, v in enumerate(self.vcpus)]
+
+
+def split_vcpus(vcpus: int, free: list[int]) -> list[int]:
+    """How many vCPUs each host node gets: evenly, but no more than it has free while another node still has room."""
+    counts, left = [0] * len(free), vcpus
+    while left and any(c < f for c, f in zip(counts, free, strict=True)):
+        room = [i for i, f in enumerate(free) if counts[i] < f]
+        share = max(1, left // len(room))
+        for i in room:
+            take = min(share, free[i] - counts[i], left)
+            counts[i] += take
+            left -= take
+    for i in range(left):  # more vCPUs than free host CPUs
+        counts[i % len(free)] += 1
+    return counts
+
+
+def numa_plan(vcpus: int, memory_gb: int, host_cores: dict[int, list[int]] | None) -> list[NumaCell]:
+    """The VM's sockets. Every socket gets its vCPUs and its memory from one host node, so what the VM is told about them is true.
+    host_cores: host node -> its CPUs available to the VM."""
+    nodes = [(n, cpus) for n, cpus in (host_cores or {}).items() if cpus]
+    nodes = nodes[:max(1, min(vcpus, memory_gb))]  # a tiny VM: no socket without a CPU or memory
+    counts = split_vcpus(vcpus, [len(cpus) for _, cpus in nodes]) if nodes else []
+    cells, first = [], 0
+    for i, ((node, cpus), count) in enumerate(zip(nodes, counts, strict=True)):
+        cells.append(NumaCell(node, range(first, first + count), cpus, memory_gb // len(nodes) + (i < memory_gb % len(nodes))))
+        first += count
+    return cells
 
 
 def build_domain_xml(name: str, resources: VmResources, os_disk: Path, seed_iso: Path, nvram: Path,
-                     host_cores: list[list[int]] | None = None, bridge: str | None = "br0", vsock_cid: int | None = None,
+                     host_cores: dict[int, list[int]] | None = None, bridge: str | None = "br0", vsock_cid: int | None = None,
                      hugepage_kib: int | None = None, nat_network: str | None = None, data_disk: Path | None = None,
                      console_log: Path | None = None) -> str:
     """`bridge` attaches a bridged NIC (one public IP per VM); `nat_network` attaches a libvirt NAT network instead (single-IP
@@ -54,11 +84,15 @@ def build_domain_xml(name: str, resources: VmResources, os_disk: Path, seed_iso:
         ET.SubElement(mb, "locked")
     ET.SubElement(mb, "nosharepages")
     ET.SubElement(dom, "vcpu", placement="static").text = str(resources.vcpus)
-    pins = numa_plan(resources.vcpus, host_cores)
-    if pins:
+    cells = numa_plan(resources.vcpus, resources.memory_gb, host_cores)
+    if cells:
         ct = ET.SubElement(dom, "cputune")
-        for v, c in pins:
-            ET.SubElement(ct, "vcpupin", vcpu=str(v), cpuset=str(c))
+        for v, cpuset in (pin for cell in cells for pin in cell.pins()):
+            ET.SubElement(ct, "vcpupin", vcpu=str(v), cpuset=cpuset)
+    if len(cells) > 1:
+        nt = ET.SubElement(dom, "numatune")
+        for i, cell in enumerate(cells):  # "preferred": a host node that is short of memory makes the VM slower, it does not stop the start
+            ET.SubElement(nt, "memnode", cellid=str(i), mode="preferred", nodeset=str(cell.host_node))
     os_el = ET.SubElement(dom, "os")
     ET.SubElement(os_el, "type", arch="x86_64", machine="q35").text = "hvm"
     ET.SubElement(os_el, "loader", readonly="yes", type="pflash").text = OVMF_CODE
@@ -68,14 +102,10 @@ def build_domain_xml(name: str, resources: VmResources, os_disk: Path, seed_iso:
     ET.SubElement(feats, "apic")
     cpu = ET.SubElement(dom, "cpu", mode="host-passthrough", check="none", migratable="off")
     ET.SubElement(cpu, "cache", mode="passthrough")
-    if host_cores and len(host_cores) > 1 and pins:
+    if len(cells) > 1:
         numa = ET.SubElement(cpu, "numa")
-        per = resources.vcpus // len(host_cores)
-        mem_per = resources.memory_gb // len(host_cores)
-        for i in range(len(host_cores)):
-            lo = i * per
-            hi = resources.vcpus - 1 if i == len(host_cores) - 1 else lo + per - 1
-            ET.SubElement(numa, "cell", id=str(i), cpus=f"{lo}-{hi}", memory=str(mem_per), unit="GiB")
+        for i, cell in enumerate(cells):
+            ET.SubElement(numa, "cell", id=str(i), cpus=f"{cell.vcpus[0]}-{cell.vcpus[-1]}", memory=str(cell.memory_gb), unit="GiB")
     ET.SubElement(dom, "on_poweroff").text = "destroy"
     ET.SubElement(dom, "on_reboot").text = "restart"
     ET.SubElement(dom, "on_crash").text = "destroy"

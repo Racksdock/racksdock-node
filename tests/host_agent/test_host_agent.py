@@ -7,14 +7,14 @@ from racksdock_subnet.core.schemas import VmResources
 
 from racksdock_node.host_agent.cloudinit import build_seed_iso, read_seed_iso
 from racksdock_node.host_agent.config import HostAgentConfig
-from racksdock_node.host_agent.hypervisor.libvirt_xml import build_domain_xml, numa_plan, parse_pci
+from racksdock_node.host_agent.hypervisor.libvirt_xml import build_domain_xml, parse_pci
 
 
 def test_domain_xml_has_all_passthrough_devices(tmp_path):
     res = VmResources(gpu_pci=[f"0000:{17 + i * 8:02x}:00.0" for i in range(8)], nvswitch_pci=["0000:05:00.0", "0000:06:00.0"],
                       nvme_pci=["0000:a0:00.0"], nic_vf_pci="0000:b0:00.1", vcpus=120, memory_gb=1850)
     xml = build_domain_xml("racksdock-x", res, tmp_path / "os.qcow2", tmp_path / "seed.iso", tmp_path / "nvram.fd",
-                           host_cores=[list(range(4, 64)), list(range(68, 128))], bridge="br0")
+                           host_cores={0: list(range(4, 64)), 1: list(range(68, 128))}, bridge="br0")
     root = ET.fromstring(xml)
     hostdevs = root.findall("./devices/hostdev")
     assert len(hostdevs) == 8 + 2 + 1 + 1
@@ -25,8 +25,6 @@ def test_domain_xml_has_all_passthrough_devices(tmp_path):
     assert root.find("./devices/interface") is None  # VF used instead of bridge
     assert root.find("./os/loader").text.endswith(".fd")
     assert parse_pci("0000:17:00.0") == ("0x0000", "0x17", "0x00", "0x0")
-    plan = numa_plan(4, [[0, 1], [10, 11]])
-    assert plan == [(0, 0), (1, 10), (2, 1), (3, 11)]
 
 
 def test_domain_xml_lab_host_options(tmp_path):
@@ -35,7 +33,7 @@ def test_domain_xml_lab_host_options(tmp_path):
                       extra_pci=[f"0000:{b}:00.1" for b in ("01", "25", "41", "61", "81", "a1", "c1", "e1")],
                       vcpus=120, memory_gb=439, data_disk_gb=500, hugepage_kib=0)
     xml = build_domain_xml("racksdock-y", res, tmp_path / "os.qcow2", tmp_path / "seed.iso", tmp_path / "nvram.fd",
-                           host_cores=[list(range(8, 128))], bridge=None, nat_network="default", data_disk=tmp_path / "data.qcow2")
+                           host_cores={0: list(range(8, 128))}, bridge=None, nat_network="default", data_disk=tmp_path / "data.qcow2")
     root = ET.fromstring(xml)
     assert len(root.findall("./devices/hostdev")) == 16
     assert root.find("./memoryBacking/hugepages") is None and root.find("./memoryBacking/locked") is None

@@ -1,7 +1,8 @@
 """Real backend: QEMU/KVM through virsh. Uses subprocess so no python-libvirt binding is required.
 
 Networking modes:
-  bridge  the VM gets `public_ip` on a host bridge (one public IP per node); cloud-init network-config sets the address.
+  bridge  the VM gets `public_ip`, an address of its own, on a host bridge; cloud-init network-config sets the address and the
+          gateway.
   nat     the VM sits on a libvirt NAT network and the host forwards host:`nat_ssh_port` -> VM:22 with iptables (single-IP
           hosts, lab boxes). Tenants and validators connect to the host address; everything else (attestation, host key pinning,
           user-data hash) is unchanged.
@@ -9,6 +10,7 @@ Networking modes:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import re
@@ -41,15 +43,26 @@ def nat_rules(host_ip: str, port: int, vm_ip: str, tag: str) -> list[tuple[str, 
     return forward_rules(host_ip, vm_ip, port, tag, expose="ssh")
 
 
+def host_network(public_ip: str, dev: str | None, addrs: list[dict], routes: list[dict]) -> tuple[str | None, int]:
+    """(gateway, prefix length) for a VM address next to the host's own, from `ip -j -4 addr` and `ip -j -4 route show default`.
+    `dev` is the bridge the VM shares with the host (None: any device). The gateway is the host's own on that device. The prefix is
+    that of the host network the address belongs to; 32 when it belongs to none (a single address routed to this server)."""
+    default = sorted((r for r in routes if r.get("gateway") and (dev is None or r.get("dev") == dev)), key=lambda r: r.get("metric", 0))
+    own = [a for i in addrs if dev is None or i.get("ifname") == dev for a in i.get("addr_info", []) if a.get("family") == "inet"]
+    prefixes = [a["prefixlen"] for a in own if ipaddress.ip_address(public_ip) in ipaddress.ip_interface(f"{a['local']}/{a['prefixlen']}").network]
+    return (default[0]["gateway"] if default else None), max(prefixes, default=32)
+
+
 class LibvirtBackend:
     name = "libvirt"
 
-    def __init__(self, bridge: str = "br0", host_cores: list[list[int]] | None = None, public_ip: str | None = None, gateway: str | None = None,
-                 net_mode: str = "bridge", nat_network: str = "default", nat_ssh_port: int = 20022, guest_files: dict[str, str] | None = None, expose: str = "all", reserved_ports: list[int] | None = None):
+    def __init__(self, bridge: str = "br0", host_cores: dict[int, list[int]] | None = None, public_ip: str | None = None, gateway: str | None = None,
+                 prefix: int | None = None, net_mode: str = "bridge", nat_network: str = "default", nat_ssh_port: int = 20022, guest_files: dict[str, str] | None = None, expose: str = "all", reserved_ports: list[int] | None = None):
         self.bridge = bridge
         self.host_cores = host_cores or self._discover_host_cores()
         self.public_ip = public_ip
         self.gateway = gateway
+        self.prefix = prefix
         self.net_mode = net_mode
         self.nat_network = nat_network
         self.nat_ssh_port = nat_ssh_port
@@ -63,10 +76,10 @@ class LibvirtBackend:
         return self.net_mode == "nat"
 
     @staticmethod
-    def _discover_host_cores(reserve: int = 8) -> list[list[int]]:
-        nodes: list[list[int]] = []
-        base = Path("/sys/devices/system/node")
-        for n in sorted(base.glob("node[0-9]*")):
+    def _discover_host_cores(reserve: int = 8, base: Path = Path("/sys/devices/system/node")) -> dict[int, list[int]]:
+        """Host NUMA node -> its CPUs, without the ones kept for the host."""
+        nodes: dict[int, list[int]] = {}
+        for n in sorted(base.glob("node[0-9]*"), key=lambda p: int(p.name[4:])):
             cpulist = (n / "cpulist").read_text().strip()
             cpus: list[int] = []
             for part in cpulist.split(","):
@@ -76,12 +89,12 @@ class LibvirtBackend:
                 elif part:
                     cpus.append(int(part))
             if cpus:
-                nodes.append(cpus)
+                nodes[int(n.name[4:])] = cpus
         if not nodes:
-            return []
+            return {}
         # reserve the first `reserve` cpus spread over nodes for the host
         per = max(1, reserve // len(nodes))
-        return [c[per:] for c in nodes]
+        return {n: cpus[per:] for n, cpus in nodes.items()}
 
     # ---- preflight -------------------------------------------------------------
     async def preflight(self, resources: VmResources) -> list[str]:
@@ -105,6 +118,8 @@ class LibvirtBackend:
                 cp = await _run("virsh", "net-info", self.nat_network, check=False)
                 if cp.returncode != 0 or not re.search(r"Active:\s+yes", cp.stdout):
                     problems.append(f"libvirt network {self.nat_network!r} not active (virsh net-start {self.nat_network})")
+        if not self.nat:
+            problems += await self._bridge_problems(resources)
         for addr in passthrough_addresses(resources):
             drv = Path(f"/sys/bus/pci/devices/{addr}/driver")
             if not Path(f"/sys/bus/pci/devices/{addr}").exists():
@@ -116,6 +131,34 @@ class LibvirtBackend:
             free_gib = int(p.read_text()) * resources.hugepage_kib // (1024 * 1024) if p.exists() else 0
             if free_gib < resources.memory_gb:
                 problems.append(f"{free_gib} GiB of {resources.hugepage_kib} KiB hugepages free, VM needs {resources.memory_gb} GiB (set hugepage_kib 0 or reserve pages)")
+        return problems
+
+    async def vm_network(self, resources: VmResources) -> tuple[str | None, int]:
+        """Bridge mode: (gateway, prefix length) of the VM's address. What is configured counts, else the host's own network."""
+        if self.gateway and self.prefix:
+            return self.gateway, self.prefix
+        gateway, prefix = host_network(self.public_ip or "0.0.0.0", None if resources.nic_vf_pci else self.bridge,
+                                       await self._ip("addr", "show"), await self._ip("route", "show", "default"))
+        return self.gateway or gateway, self.prefix or prefix
+
+    async def _ip(self, *args: str) -> list[dict]:
+        cp = await _run("ip", "-j", "-4", *args, check=False)
+        try:
+            return json.loads(cp.stdout or "[]")
+        except json.JSONDecodeError:
+            return []
+
+    async def _bridge_problems(self, resources: VmResources) -> list[str]:
+        """What would leave a VM with an address of its own unreachable, or take the host's address away from it."""
+        problems = []
+        if not resources.nic_vf_pci and not Path(f"/sys/class/net/{self.bridge}/bridge").exists():
+            problems.append(f"{self.bridge} is not a network bridge on this host (RACKSDOCK_NET_BRIDGE)")
+        if not self.public_ip:
+            return [*problems, "RACKSDOCK_PUBLIC_IP not set: in bridge mode the VM needs an address of its own"]
+        if any(a.get("local") == self.public_ip for i in await self._ip("addr", "show") for a in i.get("addr_info", [])):
+            problems.append(f"RACKSDOCK_PUBLIC_IP {self.public_ip} is the address of this server; in bridge mode the VM needs another one")
+        if not (await self.vm_network(resources))[0]:
+            problems.append(f"no gateway for the VM: this server has no default route on {self.bridge} (set RACKSDOCK_NET_GATEWAY)")
         return problems
 
     # ---- lifecycle -------------------------------------------------------------
@@ -134,7 +177,7 @@ class LibvirtBackend:
         if spec.resources.data_disk_gb and not spec.resources.nvme_pci:
             data_disk = spec.vm_dir / "data.qcow2"
             await _run("qemu-img", "create", "-q", "-f", "qcow2", str(data_disk), f"{spec.resources.data_disk_gb}G")
-        net_cfg = None if self.nat else network_config(spec.public_ip, self.gateway)
+        net_cfg = None if self.nat else network_config(spec.public_ip, *await self.vm_network(spec.resources))
         extra = dict(self.guest_files)
         if spec.operator_keys:
             extra["__ssh_authorized_keys__"] = spec.operator_keys

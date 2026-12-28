@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 from pathlib import Path
 
@@ -35,7 +36,10 @@ def network_config(public_ip: str | None, gateway: str | None = None, prefix: in
     cfg = {"version": 2, "ethernets": {"primary": {"match": {"name": "en*"}, "addresses": [f"{public_ip}/{prefix}"],
                                                    "nameservers": {"addresses": list(nameservers)}}}}
     if gateway:
-        cfg["ethernets"]["primary"]["routes"] = [{"to": "default", "via": gateway}]
+        route: dict = {"to": "default", "via": gateway}
+        if ipaddress.ip_address(gateway) not in ipaddress.ip_interface(f"{public_ip}/{prefix}").network:
+            route["on-link"] = True  # single addresses routed to a server have their gateway outside their own network
+        cfg["ethernets"]["primary"]["routes"] = [route]
     return yaml.safe_dump(cfg, sort_keys=True)
 
 

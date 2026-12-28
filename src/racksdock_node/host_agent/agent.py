@@ -97,12 +97,12 @@ class HostAgent:
             from .hypervisor.dual_backend import DualBackend
             from .hypervisor.libvirt_backend import LibvirtBackend
 
-            vm = LibvirtBackend(bridge=n.bridge, public_ip=n.public_ip, net_mode=n.mode, nat_network=n.nat_network, nat_ssh_port=n.nat_ssh_port, expose=n.expose, reserved_ports=n.reserved_ports)
+            vm = LibvirtBackend(bridge=n.bridge, public_ip=n.public_ip, gateway=n.gateway, prefix=n.prefix, net_mode=n.mode, nat_network=n.nat_network, nat_ssh_port=n.nat_ssh_port, expose=n.expose, reserved_ports=n.reserved_ports)
             return DualBackend(vm, docker, self.cfg.resources, self.cfg.state_dir)
         from .hypervisor.libvirt_backend import LibvirtBackend
 
         n = self.cfg.network
-        return LibvirtBackend(bridge=n.bridge, public_ip=n.public_ip, net_mode=n.mode, nat_network=n.nat_network, nat_ssh_port=n.nat_ssh_port,
+        return LibvirtBackend(bridge=n.bridge, public_ip=n.public_ip, gateway=n.gateway, prefix=n.prefix, net_mode=n.mode, nat_network=n.nat_network, nat_ssh_port=n.nat_ssh_port,
                               expose=n.expose, reserved_ports=n.reserved_ports)
 
     def _load_node_id(self) -> str | None:

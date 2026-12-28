@@ -8,6 +8,7 @@
   NVMe        with --passthrough-nvme: every controller except the root disk's that has no mounted/held namespace
   CPU/memory  all CPUs minus --reserve-cpus, MemTotal minus --reserve-mem-gb (or explicit --vcpus/--memory-gb)
   data disk   --data-disk-gb: a virtio qcow2 data disk when no NVMe is passed through (default 500 if the VM dir has room)
+  MMIO window calculated from the devices above: the VM firmware must fit their memory windows (PCI BARs) into it
 Problems (an unrelated device in a GPU's IOMMU group, no IOMMU, ...) go to stderr and exit code 2.
 """
 from __future__ import annotations
@@ -22,6 +23,9 @@ import sys
 from pathlib import Path
 
 PCI = Path("/sys/bus/pci/devices")
+MEM_64 = 0x00100000  # linux/ioport.h IORESOURCE_MEM_64
+WINDOW_DEFAULT_MB = 32 << 10  # what OVMF uses by itself
+WINDOW_MAX_MB = 16 << 20  # the largest value OVMF accepts
 
 
 def read(p: Path) -> str:
@@ -46,6 +50,32 @@ def group_members(addr: str) -> list[str]:
 
 def is_bridge(addr: str) -> bool:
     return pci_class(addr).startswith(("0x0604", "0x0600"))
+
+
+def bars64(addr: str) -> list[int]:
+    """Sizes in bytes of the device's 64-bit memory windows (its BARs: the first six lines of `resource`: start, end, flags)."""
+    sizes = []
+    for line in read(PCI / addr / "resource").splitlines()[:6]:
+        start, end, flags = (int(x, 16) for x in line.split())
+        if flags & MEM_64 and end > start:
+            sizes.append(end - start + 1)
+    return sizes
+
+
+def window_needed_mb(addrs: list[str]) -> int:
+    """Address space the VM firmware needs for these devices. Every device sits behind a PCIe port of its own, and a port starts at a
+    multiple of the device's largest BAR. A GPU with a 512 GB BAR and two small ones therefore takes 1 TB, not 512 GB."""
+    end = 0
+    for bars in sorted(filter(None, map(bars64, addrs)), key=max, reverse=True):
+        end = -(-end // max(bars)) * max(bars) + sum(bars)
+    return -(-end >> 20)
+
+
+def window_mb(needed_mb: int) -> int:
+    """The window to ask OVMF for: a quarter more than the devices need (OVMF keeps room for hotplug behind every other port), as a
+    power of two. 0 = OVMF's own window is large enough."""
+    want = needed_mb * 5 // 4
+    return 0 if want <= WINDOW_DEFAULT_MB else min(WINDOW_MAX_MB, 1 << (want - 1).bit_length())
 
 
 def nvme_controllers() -> dict[str, str]:
@@ -92,18 +122,19 @@ def main() -> int:
     ap.add_argument("--data-disk-gb", type=int, default=-1, help="virtio data disk size; -1 = auto (500 when no NVMe is passed through), 0 = none")
     ap.add_argument("--passthrough-nvme", action="store_true", help="pass free non-root NVMe controllers through (they are CRYPTO-ERASED after every rental)")
     ap.add_argument("--hugepage-kib", type=int, default=0, help="1048576 for 1 GiB hugepage backing (pages must be reserved at boot); 0 = none")
-    ap.add_argument("--pci-mmio64-mb", type=int, default=0, help="OVMF 64-bit MMIO window (8xB300: 2048000); 0 = OVMF default")
+    ap.add_argument("--pci-mmio64-mb", type=int, default=-1, help="OVMF 64-bit MMIO window; -1 = calculate it from the devices' BARs, 0 = OVMF default")
     ap.add_argument("--vm-dir", type=Path, default=Path("/var/lib/racksdock/vms"))
-    ap.add_argument("--deployment", choices=("vm", "container"), default="vm", help="container: GPUs stay with the host driver (no IOMMU/VFIO needed)")
+    ap.add_argument("--deployment", choices=("vm", "container", "dual"), default="vm", help="container: GPUs stay with the host driver (no IOMMU/VFIO needed)")
     a = ap.parse_args()
 
     problems: list[str] = []
-    if a.deployment == "vm" and (not Path("/sys/kernel/iommu_groups").exists() or not any(Path("/sys/kernel/iommu_groups").iterdir())):
+    vm = a.deployment != "container"  # a dual host needs everything a VM host needs
+    if vm and (not Path("/sys/kernel/iommu_groups").exists() or not any(Path("/sys/kernel/iommu_groups").iterdir())):
         problems.append("no IOMMU groups: enable IOMMU in BIOS and boot with amd_iommu=on (or intel_iommu=on) iommu=pt")
     gpus = sorted(a_ for a_ in os.listdir(PCI) if pci_class(a_).startswith(("0x0300", "0x0302")) and vendor(a_) == "0x10de")
     nvswitch = sorted(a_ for a_ in os.listdir(PCI) if pci_class(a_).startswith("0x0680") and vendor(a_) == "0x10de")
     extra: list[str] = []
-    for g in gpus if a.deployment == "vm" else []:
+    for g in gpus if vm else []:
         for m in group_members(g):
             if m == g or m in gpus or m in extra or is_bridge(m):
                 continue
@@ -134,8 +165,12 @@ def main() -> int:
         if not nvme:
             free_gb = shutil.disk_usage(a.vm_dir if a.vm_dir.exists() else a.vm_dir.parent if a.vm_dir.parent.exists() else "/").free // 10**9
             data_disk_gb = 500 if free_gb >= 700 else max(0, free_gb - 200)
+    needed_mb = window_needed_mb(gpus + extra + nvswitch + nvme) if vm else 0
+    pci_mmio64_mb = a.pci_mmio64_mb if a.pci_mmio64_mb >= 0 else window_mb(needed_mb)
+    if 0 < pci_mmio64_mb < needed_mb:
+        problems.append(f"the 64-bit MMIO window of {pci_mmio64_mb} MB is too small: the devices need {needed_mb} MB, or the VM does not see every GPU")
     res = {"gpu_pci": gpus, "nvswitch_pci": nvswitch, "nvme_pci": nvme, "extra_pci": extra, "nic_vf_pci": None, "vcpus": vcpus, "memory_gb": memory_gb,
-           "os_disk_gb": a.os_disk_gb, "data_disk_gb": data_disk_gb, "hugepage_kib": a.hugepage_kib, "pci_mmio64_mb": a.pci_mmio64_mb}
+           "os_disk_gb": a.os_disk_gb, "data_disk_gb": data_disk_gb, "hugepage_kib": a.hugepage_kib, "pci_mmio64_mb": pci_mmio64_mb}
     if not gpus:
         problems.append("no NVIDIA GPU found on the PCI bus")
     a.out.parent.mkdir(parents=True, exist_ok=True)

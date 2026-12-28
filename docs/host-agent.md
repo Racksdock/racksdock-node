@@ -10,9 +10,11 @@ What it does
   with its own Ed25519 key (`<state_dir>/host.seed`). Commands come back over the same connection, so the server needs no open port for
   control.
 - `launch`, for a VM: writes the cloud-init seed (the renter's user-data, plus instance metadata as vendor-data), creates a qcow2
-  overlay on the signed catalog image, writes the libvirt domain and starts it. The domain has OVMF firmware, vCPUs pinned to host CPUs,
-  1 GiB hugepages when they are configured, a vsock device, and the GPUs, NVSwitches, data NVMe drives and NIC function from
+  overlay on the signed catalog image, writes the libvirt domain and starts it. The domain has OVMF firmware, 1 GiB hugepages when they are
+  configured, a vsock device, and the GPUs, NVSwitches, data NVMe drives and NIC function from
   `resources.json` as passed-through PCI devices. For a container see [Container tier](#container-tier-racksdock_host_agent_modedocker).
+- Every vCPU is pinned to a host CPU. On a server with several CPU sockets the VM gets the same number of sockets, and each of them gets
+  its vCPUs and its memory from one socket of the server, so programs inside can place their work well.
 - After the start it passes the node agent's evidence and status on to the platform. A rental that is not active after 15 minutes is
   removed.
 - `challenge`: checks the signature of a challenge, passes it to the node agent (vsock for a VM, TCP for a container) and returns the
@@ -36,11 +38,13 @@ itself; lab workflow tests only). `setup-host.sh` writes the mode that belongs t
 `setup-host.sh` writes `nat` unless you set `NET_MODE`. The other network variables are read only when `RACKSDOCK_NET_MODE` is set;
 without it the agent uses `bridge` with its default values.
 
-- `nat`: for servers with one public IP address, and the mode to use. The VM sits on the libvirt network `RACKSDOCK_NAT_NETWORK`
+- `nat`: for servers with one public IP address, the usual case. The VM sits on the libvirt network `RACKSDOCK_NAT_NETWORK`
   (default `default`) and the host forwards ports to it. SSH is `RACKSDOCK_NAT_SSH_PORT` (default 20022) on the host.
   `RACKSDOCK_PUBLIC_IP` is the address renters connect to (taken from the default route when unset). See [Ports](#ports).
-- `bridge`: the VM gets `RACKSDOCK_PUBLIC_IP` on the host bridge `RACKSDOCK_NET_BRIDGE` (default `br0`), as a /24 address. The agent has
-  no setting for a gateway, so the VM gets no default route.
+- `bridge`: only for the VM tier. The VM gets an address of its own, `RACKSDOCK_PUBLIC_IP`, on the host bridge `RACKSDOCK_NET_BRIDGE`
+  (default `br0`). It must be a second address and not the one of the server, and the bridge must exist already. The VM uses the gateway and
+  the prefix length of the server on that bridge; `RACKSDOCK_NET_GATEWAY` and `RACKSDOCK_NET_PREFIX` set others. In `setup-host.sh` these are
+  `PUBLIC_IP`, `BRIDGE`, `NET_GATEWAY` and `NET_PREFIX`.
 - A NIC function in `resources.json` (`nic_vf_pci`) replaces the virtual network card in both modes.
 
 Containers always use Docker's bridge and the port forwarding described under [Ports](#ports).
@@ -59,12 +63,12 @@ libvirt network, resource discovery, binding of the GPUs, the software in `/opt/
 | `vcpus`, `memory_gb` | what the rental gets: all of the server minus the reserve (8 CPUs and 64 GB by default) |
 | `data_disk_gb` | size of the data disk when no NVMe drive is passed through |
 | `hugepage_kib` | `1048576` for 1 GiB hugepages, `0` for none; set `HUGEPAGES_GB` to reserve them at boot |
-| `pci_mmio64_mb` | OVMF's 64-bit MMIO window; a VM with 8× B300 needs about 2 TB, so set `PCI_MMIO64_MB=2048000` |
+| `pci_mmio64_mb` | the address window in which the firmware of a VM places the memory of the GPUs. The setup calculates it from the GPUs of the server; too small a window hides GPUs from the VM |
 
 `bind-vfio.sh` binds these PCI functions to `vfio-pci` at boot (VM and dual tiers).
 
 At start the agent logs a `preflight:` line for everything that would make a launch fail: missing tools or firmware, `/dev/kvm`,
-vhost_vsock, the libvirt network, devices not bound to `vfio-pci`, too few hugepages; on container hosts Docker, the NVIDIA runtime and
+vhost_vsock, the libvirt network or the bridge, devices not bound to `vfio-pci`, too few hugepages; on container hosts Docker, the NVIDIA runtime and
 the signed manifest.
 
 ## Container tier (`RACKSDOCK_HOST_AGENT_MODE=docker`)
