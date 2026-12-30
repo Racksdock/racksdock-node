@@ -146,7 +146,8 @@ has its address, a container right after its start. They are removed at teardown
 
 ## Maintenance
 
-`racksdock-miner maintenance --starts ... --ends ...` announces planned downtime. The node can be rented until the maintenance starts.
+`racksdock-miner maintenance --starts ... --ends ...` announces planned downtime. Run it on this server as root: it signs with the host
+agent's key and reads the node id and the platform's address from the host agent's files. It needs no wallet. The node can be rented until the maintenance starts.
 The platform takes it off the list at the start time and lists it again once the end time has passed. Nothing has to be restarted
 for that.
 
@@ -156,6 +157,8 @@ Maintenance that ends on or after 4 January 2027 has limits: at most 4 hours at 
 
 - The host agent keeps the end time in `<state_dir>/maintenance.json` and reports it in every heartbeat, also after a restart, until it is over.
 - A new announcement replaces one that has not started yet.
+- `racksdock-miner maintenance --cancel` takes back a maintenance that has not started, or ends a running one at once. The platform then
+  tells the host agent, which drops the stored end time. `racksdock-miner maintenance` without options shows what is announced.
 - Times need a time zone, for example `2027-01-31T18:00:00Z`.
 
 ## Restarts
